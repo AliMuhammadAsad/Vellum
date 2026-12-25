@@ -1,0 +1,1000 @@
+import * as pdfjsLib from 'pdfjs-dist'
+import { PDFDocument, StandardFonts, degrees, rgb } from 'pdf-lib'
+import { encryptPDF } from '@pdfsmaller/pdf-encrypt-lite'
+import JSZip from 'jszip'
+import { readFileAsArrayBuffer, stripExtension } from './formatters'
+
+// Configure pdf.js worker from Next.js public folder
+if (typeof window !== 'undefined') {
+  pdfjsLib.GlobalWorkerOptions.workerSrc = '/pdf.worker.min.mjs'
+}
+
+export interface PdfPageThumb {
+  pageNumber: number
+  dataUrl: string
+  width: number
+  height: number
+}
+
+export interface PdfRenderedPage {
+  pageNumber: number
+  dataUrl: string
+  width: number
+  height: number
+  pdfWidth: number
+  pdfHeight: number
+}
+
+export interface PdfExtractedBlock {
+  type: 'h1' | 'h2' | 'p'
+  text: string
+}
+
+export interface ImagePdfItem {
+  id: string
+  file: File
+  name: string
+  previewUrl: string
+  width: number
+  height: number
+}
+
+export interface ImageToPdfOptions {
+  pageSize: 'A4' | 'Letter' | 'Fit'
+  orientation: 'portrait' | 'landscape'
+  margin: number // in pt (0, 20, 40, 60)
+  layout: '1-up' | '2-up' | '4-up'
+  fitMode: 'contain' | 'cover'
+}
+
+export type PdfAnnotation =
+  | {
+      id: string
+      type: 'text'
+      pageNumber: number
+      x: number // normalized 0..1 from left
+      y: number // normalized 0..1 from top
+      text: string
+      fontSize: number // in PDF pt
+      color: string
+      bold?: boolean
+      italic?: boolean
+      underline?: boolean
+    }
+  | {
+      id: string
+      type: 'rect' | 'highlight' | 'whiteout'
+      pageNumber: number
+      x: number
+      y: number
+      width: number // normalized 0..1
+      height: number // normalized 0..1
+      color: string
+      opacity: number
+    }
+  | {
+      id: string
+      type: 'image'
+      pageNumber: number
+      x: number
+      y: number
+      width: number
+      height: number
+      dataUrl: string
+    }
+  | {
+      id: string
+      type: 'draw'
+      pageNumber: number
+      points: { x: number; y: number }[] // normalized 0..1
+      color: string
+      strokeWidth: number
+    }
+
+function hexToRgb(hex: string) {
+  const clean = hex.replace('#', '')
+  const full =
+    clean.length === 3
+      ? clean
+          .split('')
+          .map((c) => c + c)
+          .join('')
+      : clean
+  const num = parseInt(full, 16)
+  const r = ((num >> 16) & 255) / 255
+  const g = ((num >> 8) & 255) / 255
+  const b = (num & 255) / 255
+  return rgb(isNaN(r) ? 0 : r, isNaN(g) ? 0 : g, isNaN(b) ? 0 : b)
+}
+
+function sanitizePdfText(text: string): string {
+  return text
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/[\u201C\u201D]/g, '"')
+    .replace(/\u2013/g, '-')
+    .replace(/\u2014/g, '--')
+    .replace(/\u2026/g, '...')
+    .replace(/\u2022/g, '*')
+    .replace(/\u00A0/g, ' ')
+    .replace(/[^\x20-\x7E\xA0-\xFF]/g, ' ')
+}
+
+async function normalizeDataUrlForPdf(
+  dataUrl: string,
+): Promise<{ bytes: Uint8Array; format: 'png' | 'jpg' }> {
+  const isPng = dataUrl.startsWith('data:image/png')
+  const isJpg = dataUrl.startsWith('data:image/jpeg') || dataUrl.startsWith('data:image/jpg')
+  if (isPng || isJpg) {
+    const res = await fetch(dataUrl)
+    return { bytes: new Uint8Array(await res.arrayBuffer()), format: isPng ? 'png' : 'jpg' }
+  }
+  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const el = new Image()
+    el.onload = () => resolve(el)
+    el.onerror = () => reject(new Error('Failed to decode annotation image.'))
+    el.src = dataUrl
+  })
+  const canvas = document.createElement('canvas')
+  canvas.width = Math.max(1, img.naturalWidth)
+  canvas.height = Math.max(1, img.naturalHeight)
+  const ctx = canvas.getContext('2d')!
+  ctx.drawImage(img, 0, 0)
+  const blob = await canvasToBlobSafe(canvas, 'image/png')
+  return { bytes: new Uint8Array(await blob.arrayBuffer()), format: 'png' }
+}
+
+export async function openPdfDocument(data: ArrayBuffer, password?: string) {
+  const copy = data.slice(0)
+  const loadingTask = pdfjsLib.getDocument({ data: copy, password })
+  try {
+    const pdf = await loadingTask.promise
+    return {
+      pdf,
+      destroy: async () => {
+        try {
+          await loadingTask.destroy()
+        } catch {
+          // Ignore teardown errors if worker already closed
+        }
+      },
+    }
+  } catch (err) {
+    await loadingTask.destroy().catch(() => {})
+    throw err
+  }
+}
+
+function canvasToBlobSafe(
+  canvas: HTMLCanvasElement,
+  type: string,
+  quality?: number,
+): Promise<Blob> {
+  return new Promise((resolve, reject) => {
+    canvas.toBlob((blob) => {
+      if (blob) resolve(blob)
+      else reject(new Error('Failed to encode canvas image (out of memory or unsupported format).'))
+    }, type, quality)
+  })
+}
+
+export async function renderPdfThumbnails(
+  data: ArrayBuffer,
+  scale = 0.45,
+): Promise<PdfPageThumb[]> {
+  const { pdf, destroy } = await openPdfDocument(data)
+  const thumbs: PdfPageThumb[] = []
+
+  try {
+    for (let i = 1; i <= pdf.numPages; i++) {
+      const page = await pdf.getPage(i)
+      const viewport = page.getViewport({ scale })
+      const canvas = document.createElement('canvas')
+      canvas.width = Math.max(1, Math.floor(viewport.width))
+      canvas.height = Math.max(1, Math.floor(viewport.height))
+      const ctx = canvas.getContext('2d')!
+      ctx.fillStyle = '#ffffff'
+      ctx.fillRect(0, 0, canvas.width, canvas.height)
+      await page.render({ canvasContext: ctx, viewport, canvas }).promise
+      page.cleanup()
+      thumbs.push({
+        pageNumber: i,
+        dataUrl: canvas.toDataURL('image/jpeg', 0.82),
+        width: canvas.width,
+        height: canvas.height,
+      })
+    }
+    return thumbs
+  } finally {
+    await destroy()
+  }
+}
+
+export async function renderPdfPage(
+  data: ArrayBuffer,
+  pageNumber: number,
+  scale = 1.6,
+): Promise<PdfRenderedPage> {
+  const { pdf, destroy } = await openPdfDocument(data)
+  try {
+    const page = await pdf.getPage(pageNumber)
+    const baseViewport = page.getViewport({ scale: 1 })
+    const viewport = page.getViewport({ scale })
+    const canvas = document.createElement('canvas')
+    canvas.width = Math.max(1, Math.floor(viewport.width))
+    canvas.height = Math.max(1, Math.floor(viewport.height))
+    const ctx = canvas.getContext('2d')!
+    ctx.fillStyle = '#ffffff'
+    ctx.fillRect(0, 0, canvas.width, canvas.height)
+    await page.render({ canvasContext: ctx, viewport, canvas }).promise
+    page.cleanup()
+    return {
+      pageNumber,
+      dataUrl: canvas.toDataURL('image/png'),
+      width: canvas.width,
+      height: canvas.height,
+      pdfWidth: baseViewport.width,
+      pdfHeight: baseViewport.height,
+    }
+  } finally {
+    await destroy()
+  }
+}
+
+export async function extractStructuredTextFromPdf(
+  data: ArrayBuffer,
+): Promise<{ pageCount: number; blocks: PdfExtractedBlock[] }> {
+  const { pdf, destroy } = await openPdfDocument(data)
+  const blocks: PdfExtractedBlock[] = []
+
+  try {
+    for (let i = 1; i <= pdf.numPages; i++) {
+      const page = await pdf.getPage(i)
+      const textContent = await page.getTextContent()
+      page.cleanup()
+      const items = textContent.items as Array<{
+        str: string
+        transform: number[]
+        hasEOL?: boolean
+      }>
+
+      const lines: { y: number; fontSize: number; text: string }[] = []
+      for (const item of items) {
+        if (!item.str) continue
+        const y = Math.round(item.transform[5] / 3) * 3
+        const fontSize = Math.abs(item.transform[0]) || Math.abs(item.transform[3]) || 12
+        const existing = lines.find((l) => Math.abs(l.y - y) <= 4)
+        if (existing) {
+          existing.text +=
+            (existing.text.endsWith(' ') || item.str.startsWith(' ') ? '' : ' ') + item.str
+          existing.fontSize = Math.max(existing.fontSize, fontSize)
+        } else {
+          lines.push({ y, fontSize, text: item.str })
+        }
+      }
+
+      lines.sort((a, b) => b.y - a.y)
+
+      const sizes = lines.map((l) => l.fontSize).sort((a, b) => a - b)
+      const medianSize = sizes.length ? sizes[Math.floor(sizes.length / 2)] : 12
+
+      let currentParagraph = ''
+      let prevY: number | null = null
+
+      const flushParagraph = () => {
+        const cleaned = currentParagraph.replace(/\s+/g, ' ').trim()
+        if (cleaned) {
+          blocks.push({ type: 'p', text: cleaned })
+        }
+        currentParagraph = ''
+      }
+
+      for (const line of lines) {
+        const trimmed = line.text.replace(/\s+/g, ' ').trim()
+        if (!trimmed) continue
+
+        const isLargeHeading = line.fontSize >= medianSize * 1.45 && trimmed.length < 140
+        const isSubHeading = line.fontSize >= medianSize * 1.2 && trimmed.length < 140
+        const largeGap = prevY !== null && Math.abs(prevY - line.y) > medianSize * 1.9
+
+        if (isLargeHeading) {
+          flushParagraph()
+          blocks.push({ type: 'h1', text: trimmed })
+        } else if (isSubHeading) {
+          flushParagraph()
+          blocks.push({ type: 'h2', text: trimmed })
+        } else {
+          if (largeGap) flushParagraph()
+          currentParagraph += (currentParagraph ? ' ' : '') + trimmed
+        }
+        prevY = line.y
+      }
+      flushParagraph()
+    }
+
+    return { pageCount: pdf.numPages, blocks }
+  } finally {
+    await destroy()
+  }
+}
+
+export async function mergePdfs(files: File[]): Promise<Uint8Array> {
+  const merged = await PDFDocument.create()
+  for (const file of files) {
+    const buf = await readFileAsArrayBuffer(file)
+    const src = await PDFDocument.load(buf, { ignoreEncryption: true })
+    const copiedPages = await merged.copyPages(src, src.getPageIndices())
+    copiedPages.forEach((p) => merged.addPage(p))
+  }
+  return merged.save()
+}
+
+export async function organizePdf(
+  data: ArrayBuffer,
+  pageSpecs: { pageIndex: number; rotation: number }[],
+): Promise<Uint8Array> {
+  const src = await PDFDocument.load(data.slice(0), { ignoreEncryption: true })
+  const out = await PDFDocument.create()
+  const indices = pageSpecs.map((s) => s.pageIndex)
+  const copied = await out.copyPages(src, indices)
+
+  copied.forEach((page, i) => {
+    const extraRot = pageSpecs[i].rotation
+    if (extraRot) {
+      const current = page.getRotation().angle
+      page.setRotation(degrees((current + extraRot) % 360))
+    }
+    out.addPage(page)
+  })
+  return out.save()
+}
+
+export async function splitPdfToZip(
+  data: ArrayBuffer,
+  baseName: string,
+): Promise<Blob> {
+  const src = await PDFDocument.load(data.slice(0), { ignoreEncryption: true })
+  const zip = new JSZip()
+  const total = src.getPageCount()
+  for (let i = 0; i < total; i++) {
+    const single = await PDFDocument.create()
+    const [page] = await single.copyPages(src, [i])
+    single.addPage(page)
+    const bytes = await single.save()
+    zip.file(
+      `${stripExtension(baseName)}_page_${String(i + 1).padStart(3, '0')}.pdf`,
+      bytes,
+    )
+  }
+  return zip.generateAsync({ type: 'blob' })
+}
+
+async function fileToNormalizedImageBytes(file: File): Promise<{
+  bytes: Uint8Array
+  type: 'png' | 'jpg'
+  width: number
+  height: number
+}> {
+  const imgUrl = URL.createObjectURL(file)
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image()
+      el.onload = () => resolve(el)
+      el.onerror = reject
+      el.src = imgUrl
+    })
+    const isPng = file.type === 'image/png'
+    const isJpg = file.type === 'image/jpeg' || file.type === 'image/jpg'
+    if (isPng || isJpg) {
+      const buf = await readFileAsArrayBuffer(file)
+      return {
+        bytes: new Uint8Array(buf),
+        type: isPng ? 'png' : 'jpg',
+        width: img.naturalWidth,
+        height: img.naturalHeight,
+      }
+    }
+    const canvas = document.createElement('canvas')
+    canvas.width = img.naturalWidth
+    canvas.height = img.naturalHeight
+    const ctx = canvas.getContext('2d')!
+    ctx.fillStyle = '#ffffff'
+    ctx.fillRect(0, 0, canvas.width, canvas.height)
+    ctx.drawImage(img, 0, 0)
+    const blob = await canvasToBlobSafe(canvas, 'image/jpeg', 0.92)
+    const buf = await blob.arrayBuffer()
+    return {
+      bytes: new Uint8Array(buf),
+      type: 'jpg',
+      width: img.naturalWidth,
+      height: img.naturalHeight,
+    }
+  } finally {
+    URL.revokeObjectURL(imgUrl)
+  }
+}
+
+export async function imagesToPdf(
+  items: ImagePdfItem[],
+  options: ImageToPdfOptions,
+): Promise<Uint8Array> {
+  const pdf = await PDFDocument.create()
+  const perPage = options.layout === '1-up' ? 1 : options.layout === '2-up' ? 2 : 4
+
+  const baseDims =
+    options.pageSize === 'A4'
+      ? { w: 595.28, h: 841.89 }
+      : { w: 612, h: 792 }
+
+  for (let i = 0; i < items.length; i += perPage) {
+    const chunk = items.slice(i, i + perPage)
+    const embedded = []
+    for (const item of chunk) {
+      const norm = await fileToNormalizedImageBytes(item.file)
+      const img =
+        norm.type === 'png'
+          ? await pdf.embedPng(norm.bytes)
+          : await pdf.embedJpg(norm.bytes)
+      embedded.push({ img, width: norm.width, height: norm.height })
+    }
+
+    if (options.pageSize === 'Fit' && perPage === 1) {
+      const { img, width, height } = embedded[0]
+      const page = pdf.addPage([width + options.margin * 2, height + options.margin * 2])
+      page.drawImage(img, {
+        x: options.margin,
+        y: options.margin,
+        width,
+        height,
+      })
+      continue
+    }
+
+    const pageW = options.orientation === 'portrait' ? baseDims.w : baseDims.h
+    const pageH = options.orientation === 'portrait' ? baseDims.h : baseDims.w
+    const page = pdf.addPage([pageW, pageH])
+
+    const m = options.margin
+    const gap = perPage > 1 ? 14 : 0
+    const cols =
+      perPage === 4 ? 2 : perPage === 2 && options.orientation === 'landscape' ? 2 : 1
+    const rows =
+      perPage === 4 ? 2 : perPage === 2 && options.orientation === 'portrait' ? 2 : 1
+
+    const cellW = (pageW - m * 2 - gap * (cols - 1)) / cols
+    const cellH = (pageH - m * 2 - gap * (rows - 1)) / rows
+
+    embedded.forEach((entry, idx) => {
+      const col = idx % cols
+      const row = Math.floor(idx / cols)
+      const cellX = m + col * (cellW + gap)
+      const cellY = pageH - m - (row + 1) * cellH - row * gap
+
+      const scaleX = cellW / entry.width
+      const scaleY = cellH / entry.height
+      const scale =
+        options.fitMode === 'cover'
+          ? Math.max(scaleX, scaleY)
+          : Math.min(scaleX, scaleY)
+      const drawW = Math.min(cellW, entry.width * scale)
+      const drawH = Math.min(cellH, entry.height * scale)
+      const drawX = cellX + (cellW - drawW) / 2
+      const drawY = cellY + (cellH - drawH) / 2
+
+      page.drawImage(entry.img, {
+        x: drawX,
+        y: drawY,
+        width: drawW,
+        height: drawH,
+      })
+    })
+  }
+
+  return pdf.save()
+}
+
+export async function pdfToImages(
+  data: ArrayBuffer,
+  options: {
+    format: 'image/png' | 'image/jpeg' | 'image/webp'
+    quality: number
+    scale: number
+    baseName: string
+  },
+): Promise<{
+  images: { pageNumber: number; dataUrl: string; fileName: string; blob: Blob }[]
+  zipBlob: Blob
+}> {
+  const { pdf, destroy } = await openPdfDocument(data)
+  const zip = new JSZip()
+  const ext =
+    options.format === 'image/png'
+      ? 'png'
+      : options.format === 'image/webp'
+        ? 'webp'
+        : 'jpg'
+  const images: { pageNumber: number; dataUrl: string; fileName: string; blob: Blob }[] =
+    []
+
+  try {
+    for (let i = 1; i <= pdf.numPages; i++) {
+      const page = await pdf.getPage(i)
+      const viewport = page.getViewport({ scale: options.scale })
+      const canvas = document.createElement('canvas')
+      canvas.width = Math.max(1, Math.floor(viewport.width))
+      canvas.height = Math.max(1, Math.floor(viewport.height))
+      const ctx = canvas.getContext('2d')!
+      ctx.fillStyle = '#ffffff'
+      ctx.fillRect(0, 0, canvas.width, canvas.height)
+      await page.render({ canvasContext: ctx, viewport, canvas }).promise
+      page.cleanup()
+
+      const blob = await canvasToBlobSafe(canvas, options.format, options.quality)
+      const dataUrl = canvas.toDataURL(options.format, options.quality)
+      const fileName = `${stripExtension(options.baseName)}_page_${String(i).padStart(3, '0')}.${ext}`
+      zip.file(fileName, blob)
+      images.push({ pageNumber: i, dataUrl, fileName, blob })
+    }
+  } finally {
+    await destroy()
+  }
+
+  const zipBlob = await zip.generateAsync({ type: 'blob' })
+  return { images, zipBlob }
+}
+
+export async function watermarkAndNumberPdf(
+  data: ArrayBuffer,
+  options: {
+    watermarkText?: string
+    watermarkOpacity?: number
+    watermarkSize?: number
+    watermarkColor?: string
+    addPageNumbers?: boolean
+    pageNumberPosition?: 'bottom-center' | 'bottom-right' | 'top-right'
+    stripMetadata?: boolean
+  },
+): Promise<Uint8Array> {
+  const pdf = await PDFDocument.load(data.slice(0), { ignoreEncryption: true })
+  const font = await pdf.embedFont(StandardFonts.HelveticaBold)
+  const regularFont = await pdf.embedFont(StandardFonts.Helvetica)
+  const pages = pdf.getPages()
+  const total = pages.length
+
+  if (options.stripMetadata) {
+    pdf.setTitle('')
+    pdf.setAuthor('')
+    pdf.setSubject('')
+    pdf.setKeywords([])
+    pdf.setProducer('Vellum Studio')
+    pdf.setCreator('Vellum Studio')
+  }
+
+  pages.forEach((page, idx) => {
+    const { width, height } = page.getSize()
+
+    if (options.watermarkText && options.watermarkText.trim()) {
+      const text = sanitizePdfText(options.watermarkText.trim())
+      const size = options.watermarkSize ?? 48
+      const textWidth = font.widthOfTextAtSize(text, size)
+      page.drawText(text, {
+        x: width / 2 - textWidth / 2.6,
+        y: height / 2 - size / 2,
+        size,
+        font,
+        color: hexToRgb(options.watermarkColor ?? '#64748b'),
+        opacity: options.watermarkOpacity ?? 0.22,
+        rotate: degrees(38),
+      })
+    }
+
+    if (options.addPageNumbers) {
+      const label = `Page ${idx + 1} of ${total}`
+      const size = 10
+      const textW = regularFont.widthOfTextAtSize(label, size)
+      let x = width / 2 - textW / 2
+      let y = 20
+      if (options.pageNumberPosition === 'bottom-right') {
+        x = width - textW - 28
+        y = 20
+      } else if (options.pageNumberPosition === 'top-right') {
+        x = width - textW - 28
+        y = height - 28
+      }
+      page.drawText(label, {
+        x,
+        y,
+        size,
+        font: regularFont,
+        color: rgb(0.35, 0.4, 0.48),
+      })
+    }
+  })
+
+  return pdf.save()
+}
+
+export async function compressPdfByRasterizing(
+  data: ArrayBuffer,
+  quality = 0.65,
+  scale = 1.25,
+): Promise<Uint8Array> {
+  const { pdf: srcPdf, destroy } = await openPdfDocument(data)
+  const outPdf = await PDFDocument.create()
+
+  try {
+    for (let i = 1; i <= srcPdf.numPages; i++) {
+      const page = await srcPdf.getPage(i)
+      const baseVp = page.getViewport({ scale: 1 })
+      const renderVp = page.getViewport({ scale })
+      const canvas = document.createElement('canvas')
+      canvas.width = Math.max(1, Math.floor(renderVp.width))
+      canvas.height = Math.max(1, Math.floor(renderVp.height))
+      const ctx = canvas.getContext('2d')!
+      ctx.fillStyle = '#ffffff'
+      ctx.fillRect(0, 0, canvas.width, canvas.height)
+      await page.render({ canvasContext: ctx, viewport: renderVp, canvas }).promise
+      page.cleanup()
+
+      const blob = await canvasToBlobSafe(canvas, 'image/jpeg', quality)
+      const jpgBytes = new Uint8Array(await blob.arrayBuffer())
+      const embedded = await outPdf.embedJpg(jpgBytes)
+      const newPage = outPdf.addPage([baseVp.width, baseVp.height])
+      newPage.drawImage(embedded, {
+        x: 0,
+        y: 0,
+        width: baseVp.width,
+        height: baseVp.height,
+      })
+    }
+  } finally {
+    await destroy()
+  }
+
+  return outPdf.save()
+}
+
+export async function applyPdfAnnotations(
+  data: ArrayBuffer,
+  annotations: PdfAnnotation[],
+): Promise<Uint8Array> {
+  const pdf = await PDFDocument.load(data.slice(0), { ignoreEncryption: true })
+  const fontRegular = await pdf.embedFont(StandardFonts.Helvetica)
+  const fontBold = await pdf.embedFont(StandardFonts.HelveticaBold)
+  const fontItalic = await pdf.embedFont(StandardFonts.HelveticaOblique)
+  const fontBoldItalic = await pdf.embedFont(StandardFonts.HelveticaBoldOblique)
+  const pages = pdf.getPages()
+
+  for (const ann of annotations) {
+    const page = pages[ann.pageNumber - 1]
+    if (!page) continue
+    const { width, height } = page.getSize()
+
+    if (ann.type === 'text') {
+      const font =
+        ann.bold && ann.italic
+          ? fontBoldItalic
+          : ann.bold
+            ? fontBold
+            : ann.italic
+              ? fontItalic
+              : fontRegular
+      const color = hexToRgb(ann.color)
+      const lines = ann.text.split(/\r?\n/).map(sanitizePdfText)
+      lines.forEach((line, i) => {
+        const px = ann.x * width
+        const py = height - ann.y * height - ann.fontSize * (i + 1)
+        page.drawText(line, {
+          x: px,
+          y: py,
+          size: ann.fontSize,
+          font,
+          color,
+        })
+        if (ann.underline && line.trim()) {
+          const tw = font.widthOfTextAtSize(line, ann.fontSize)
+          page.drawLine({
+            start: { x: px, y: py - 2 },
+            end: { x: px + tw, y: py - 2 },
+            thickness: Math.max(0.8, ann.fontSize * 0.06),
+            color,
+          })
+        }
+      })
+    } else if (ann.type === 'rect' || ann.type === 'highlight' || ann.type === 'whiteout') {
+      const px = ann.x * width
+      const pw = ann.width * width
+      const ph = ann.height * height
+      const py = height - ann.y * height - ph
+      page.drawRectangle({
+        x: px,
+        y: py,
+        width: pw,
+        height: ph,
+        color: hexToRgb(ann.type === 'whiteout' ? '#ffffff' : ann.color),
+        opacity: ann.type === 'whiteout' ? 1 : ann.opacity,
+      })
+    } else if (ann.type === 'image') {
+      const norm = await normalizeDataUrlForPdf(ann.dataUrl)
+      const embedded = norm.format === 'png' ? await pdf.embedPng(norm.bytes) : await pdf.embedJpg(norm.bytes)
+      const px = ann.x * width
+      const pw = ann.width * width
+      const ph = ann.height * height
+      const py = height - ann.y * height - ph
+      page.drawImage(embedded, {
+        x: px,
+        y: py,
+        width: pw,
+        height: ph,
+      })
+    } else if (ann.type === 'draw' && ann.points.length > 1) {
+      const color = hexToRgb(ann.color)
+      for (let i = 1; i < ann.points.length; i++) {
+        const p1 = ann.points[i - 1]
+        const p2 = ann.points[i]
+        page.drawLine({
+          start: { x: p1.x * width, y: height - p1.y * height },
+          end: { x: p2.x * width, y: height - p2.y * height },
+          thickness: ann.strokeWidth,
+          color,
+        })
+      }
+    }
+  }
+
+  return pdf.save()
+}
+
+/**
+ * Parse a human page range like "1-3, 5, 8-10" into 0-based page indices.
+ */
+export function parsePageRange(rangeStr: string, totalPages: number): number[] {
+  const out: number[] = []
+  const seen = new Set<number>()
+  const parts = rangeStr
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean)
+  for (const part of parts) {
+    if (part.includes('-')) {
+      const [aStr, bStr] = part.split('-').map((x) => x.trim())
+      const a = Math.max(1, Math.min(totalPages, parseInt(aStr, 10)))
+      const b = Math.max(1, Math.min(totalPages, parseInt(bStr, 10)))
+      if (!isNaN(a) && !isNaN(b)) {
+        const step = a <= b ? 1 : -1
+        for (let p = a; step > 0 ? p <= b : p >= b; p += step) {
+          if (!seen.has(p - 1)) {
+            seen.add(p - 1)
+            out.push(p - 1)
+          }
+        }
+      }
+    } else {
+      const p = parseInt(part, 10)
+      if (!isNaN(p) && p >= 1 && p <= totalPages && !seen.has(p - 1)) {
+        seen.add(p - 1)
+        out.push(p - 1)
+      }
+    }
+  }
+  return out
+}
+
+/**
+ * Crop PDF margins by percentage (0..35%) from each edge on every page.
+ */
+export async function cropPdfMargins(
+  data: ArrayBuffer,
+  marginsPct: { top: number; bottom: number; left: number; right: number },
+): Promise<Uint8Array> {
+  const pdf = await PDFDocument.load(data.slice(0), { ignoreEncryption: true })
+  pdf.getPages().forEach((page) => {
+    const { width, height } = page.getSize()
+    const left = (marginsPct.left / 100) * width
+    const right = (marginsPct.right / 100) * width
+    const top = (marginsPct.top / 100) * height
+    const bottom = (marginsPct.bottom / 100) * height
+    const newW = Math.max(36, width - left - right)
+    const newH = Math.max(36, height - top - bottom)
+    page.setCropBox(left, bottom, newW, newH)
+    page.setMediaBox(left, bottom, newW, newH)
+  })
+  return pdf.save()
+}
+
+/**
+ * Convert a PDF to clean print-ready Grayscale.
+ */
+export async function convertPdfToGrayscale(
+  data: ArrayBuffer,
+  scale = 1.6,
+): Promise<Uint8Array> {
+  const { pdf: srcPdf, destroy } = await openPdfDocument(data)
+  const outPdf = await PDFDocument.create()
+
+  try {
+    for (let i = 1; i <= srcPdf.numPages; i++) {
+      const page = await srcPdf.getPage(i)
+      const baseVp = page.getViewport({ scale: 1 })
+      const renderVp = page.getViewport({ scale })
+      const canvas = document.createElement('canvas')
+      canvas.width = Math.max(1, Math.floor(renderVp.width))
+      canvas.height = Math.max(1, Math.floor(renderVp.height))
+      const ctx = canvas.getContext('2d')!
+      ctx.fillStyle = '#ffffff'
+      ctx.fillRect(0, 0, canvas.width, canvas.height)
+      await page.render({ canvasContext: ctx, viewport: renderVp, canvas }).promise
+      page.cleanup()
+
+      const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height)
+      const d = imgData.data
+      for (let p = 0; p < d.length; p += 4) {
+        const lum = Math.round(0.299 * d[p] + 0.587 * d[p + 1] + 0.114 * d[p + 2])
+        d[p] = lum
+        d[p + 1] = lum
+        d[p + 2] = lum
+      }
+      ctx.putImageData(imgData, 0, 0)
+
+      const blob = await canvasToBlobSafe(canvas, 'image/jpeg', 0.88)
+      const jpgBytes = new Uint8Array(await blob.arrayBuffer())
+      const embedded = await outPdf.embedJpg(jpgBytes)
+      const newPage = outPdf.addPage([baseVp.width, baseVp.height])
+      newPage.drawImage(embedded, {
+        x: 0,
+        y: 0,
+        width: baseVp.width,
+        height: baseVp.height,
+      })
+    }
+  } finally {
+    await destroy()
+  }
+
+  return outPdf.save()
+}
+
+/**
+ * Add custom Header & Footer text and update PDF document metadata.
+ */
+export async function applyHeaderFooterAndMeta(
+  data: ArrayBuffer,
+  options: {
+    headerText?: string
+    footerText?: string
+    title?: string
+    author?: string
+    subject?: string
+  },
+): Promise<Uint8Array> {
+  const pdf = await PDFDocument.load(data.slice(0), { ignoreEncryption: true })
+  const font = await pdf.embedFont(StandardFonts.Helvetica)
+
+  if (options.title !== undefined && options.title.trim()) pdf.setTitle(options.title.trim())
+  if (options.author !== undefined && options.author.trim()) pdf.setAuthor(options.author.trim())
+  if (options.subject !== undefined && options.subject.trim()) pdf.setSubject(options.subject.trim())
+
+  const pages = pdf.getPages()
+  const total = pages.length
+  const size = 9.5
+
+  pages.forEach((page, idx) => {
+    const { width, height } = page.getSize()
+    const replaceVars = (str: string) =>
+      str
+        .replace(/\{page\}/gi, String(idx + 1))
+        .replace(/\{total\}/gi, String(total))
+
+    if (options.headerText?.trim()) {
+      const text = sanitizePdfText(replaceVars(options.headerText.trim()))
+      const w = font.widthOfTextAtSize(text, size)
+      page.drawText(text, {
+        x: width / 2 - w / 2,
+        y: height - 24,
+        size,
+        font,
+        color: rgb(0.35, 0.4, 0.48),
+      })
+    }
+    if (options.footerText?.trim()) {
+      const text = sanitizePdfText(replaceVars(options.footerText.trim()))
+      const w = font.widthOfTextAtSize(text, size)
+      page.drawText(text, {
+        x: width / 2 - w / 2,
+        y: 18,
+        size,
+        font,
+        color: rgb(0.35, 0.4, 0.48),
+      })
+    }
+  })
+
+  return pdf.save()
+}
+
+/**
+ * Encrypt a PDF with user/owner password and permission controls (RC4 128-bit).
+ */
+export async function protectPdf(
+  data: ArrayBuffer,
+  userPassword: string,
+  options: {
+    ownerPassword?: string
+    allowPrinting: boolean
+    allowCopying: boolean
+    allowModifying: boolean
+  },
+): Promise<Uint8Array> {
+  // Normalize via pdf-lib first so object streams are compatible with standard encryption
+  const doc = await PDFDocument.load(data.slice(0), { ignoreEncryption: true })
+  const normalizedBytes = await doc.save({ useObjectStreams: false })
+  return encryptPDF(normalizedBytes, userPassword, {
+    ownerPassword: options.ownerPassword || userPassword,
+    allowPrinting: options.allowPrinting,
+    allowHighQualityPrint: options.allowPrinting,
+    allowCopying: options.allowCopying,
+    allowExtraction: options.allowCopying,
+    allowModifying: options.allowModifying,
+    allowAnnotating: options.allowModifying,
+    allowAssembly: options.allowModifying,
+    allowFillingForms: options.allowModifying,
+  })
+}
+
+/**
+ * Unlock a password-protected PDF using the user's known password.
+ */
+export async function unlockPdf(
+  data: ArrayBuffer,
+  password: string,
+): Promise<Uint8Array> {
+  const { pdf: srcPdf, destroy } = await openPdfDocument(data, password)
+  const outPdf = await PDFDocument.create()
+
+  try {
+    for (let i = 1; i <= srcPdf.numPages; i++) {
+      const page = await srcPdf.getPage(i)
+      const baseVp = page.getViewport({ scale: 1 })
+      const renderVp = page.getViewport({ scale: 2 })
+      const canvas = document.createElement('canvas')
+      canvas.width = Math.max(1, Math.floor(renderVp.width))
+      canvas.height = Math.max(1, Math.floor(renderVp.height))
+      const ctx = canvas.getContext('2d')!
+      ctx.fillStyle = '#ffffff'
+      ctx.fillRect(0, 0, canvas.width, canvas.height)
+      await page.render({ canvasContext: ctx, viewport: renderVp, canvas }).promise
+      page.cleanup()
+
+      const blob = await canvasToBlobSafe(canvas, 'image/jpeg', 0.94)
+      const jpgBytes = new Uint8Array(await blob.arrayBuffer())
+      const embedded = await outPdf.embedJpg(jpgBytes)
+      const newPage = outPdf.addPage([baseVp.width, baseVp.height])
+      newPage.drawImage(embedded, {
+        x: 0,
+        y: 0,
+        width: baseVp.width,
+        height: baseVp.height,
+      })
+    }
+  } finally {
+    await destroy()
+  }
+
+  return outPdf.save()
+}
+
+/**
+ * Flatten interactive AcroForm fields so form inputs become permanent non-editable content.
+ */
+export async function flattenPdfForms(
+  data: ArrayBuffer,
+): Promise<{ bytes: Uint8Array; fieldCount: number }> {
+  const pdf = await PDFDocument.load(data.slice(0), { ignoreEncryption: true })
+  const form = pdf.getForm()
+  const fields = form.getFields()
+  const fieldCount = fields.length
+  if (fieldCount > 0) {
+    form.flatten()
+  }
+  const bytes = await pdf.save()
+  return { bytes, fieldCount }
+}
