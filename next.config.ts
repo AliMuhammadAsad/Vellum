@@ -6,15 +6,18 @@ const CDN_TESSERACT_WORKER = 'https://cdn.jsdelivr.net/npm/tesseract.js@v7.0.0/'
 const CDN_TESSERACT_CORE = 'https://cdn.jsdelivr.net/npm/tesseract.js-core@v7.0.0/'
 const CDN_TESSERACT_DATA = 'https://cdn.jsdelivr.net/npm/@tesseract.js-data/'
 
+const isDev = process.env.NODE_ENV !== 'production'
+const devVercelScripts = isDev ? ' https://va.vercel-scripts.com' : ''
+
 const cspHeader = [
   "default-src 'self'",
-  `script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob: ${CDN_TESSERACT_WORKER} ${CDN_TESSERACT_CORE}`,
-  "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
-  "font-src 'self' data: https://fonts.gstatic.com",
+  `script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob: ${CDN_TESSERACT_WORKER} ${CDN_TESSERACT_CORE}${devVercelScripts}`,
+  "style-src 'self' 'unsafe-inline'",
+  "font-src 'self' data:",
   "img-src 'self' data: blob:",
   "media-src 'self' blob:",
   `worker-src 'self' blob: ${CDN_TESSERACT_WORKER} ${CDN_TESSERACT_CORE}`,
-  `connect-src 'self' blob: data: ${CDN_IMGLY_JSDELIVR} ${CDN_IMGLY_UNPKG} ${CDN_TESSERACT_WORKER} ${CDN_TESSERACT_CORE} ${CDN_TESSERACT_DATA} https://tessdata.projectnaptha.com`,
+  `connect-src 'self' blob: data: ${CDN_IMGLY_JSDELIVR} ${CDN_IMGLY_UNPKG} ${CDN_TESSERACT_WORKER} ${CDN_TESSERACT_CORE} ${CDN_TESSERACT_DATA} https://tessdata.projectnaptha.com https://vitals.vercel-insights.com`,
   "object-src 'none'",
   "base-uri 'self'",
   "form-action 'self'",
