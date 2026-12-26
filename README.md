@@ -28,9 +28,12 @@ Installable as a **PWA (Progressive Web App)** for offline desktop & mobile use.
 - **Background Removal & Replacement**: Instant 100% local edge-aware background removal, Click-to-Sample eyedropper, Erase/Restore refine brush, and optional deep cutout. Swap to Pure White, Passport Blue, Sky Blue, Light Blue, Red, Transparent, or any custom color.
 - **Passport & ID Presets (300 DPI)**: US 2x2 in, UK/EU/Schengen 35x45 mm, India 35x45 mm, Pakistan 35x45 mm, Canada 50x70 mm, China 33x48 mm, social presets, custom pixels with aspect lock, and head/eye alignment guides.
 - **Printable Passport Sheet**: Live sheet preview, `4x6 in` / `5x7 in` / `A4` paper sizes, configurable copy count, `300 / 450 / 600 DPI`, dashed cut lines, and **JPG or exact-scale PDF** download.
-- **Adjustments, Watermark & Batch Converter**: Brightness, contrast, saturation, blur, grayscale, sepia, corner radius / circle avatar, Hold-to-Compare original, live estimated output size (`~KB`), text/logo watermarks, and batch PNG/JPEG/WebP conversion with ZIP export.
+- **Adjustments, Watermark & Expanded Batch Converter**: Brightness, contrast, saturation, blur, grayscale, sepia, corner radius / circle avatar, Hold-to-Compare original, live estimated output size (`~KB`), text/logo watermarks, iPhone **HEIC/HEIF**, **SVG** (1x/2x/4x), **TIFF**, **BMP**, **AVIF**, **GIF**, multi-size **Favicon `.ico`**, and full **App Icon Pack ZIP** (`16` to `512` px).
 
-### Extras (OCR, QR/Barcode & Diff)
+### Extras (Archives, Ebooks, Fonts, OCR, QR/Barcode & Diff)
+- **Archive Extractor & Converter**: Browse, search, preview text/images inside, extract, create, and convert `.zip`, `.tar`, `.tar.gz`, `.tgz`, and `.gz` archives locally.
+- **Ebook Reader & EPUB Converter**: Read `.epub` books with Light/Sepia/Dark themes and chapter TOC, convert EPUB to PDF/Word/Markdown/HTML/TXT, or compile Markdown/Word/HTML into valid EPUB 3.0 ebooks.
+- **Font Converter & Previewer**: Convert between `TTF`, `OTF`, `WOFF`, and `SVG Font` locally with live typography specimen testing, waterfall view, glyph inspector, and `@font-face` CSS export.
 - **OCR Text Scanner**: Local WebAssembly OCR (`tesseract.js`) for scanned PDFs and photos in 9 languages, with direct Word/Markdown handoff.
 - **QR Code & Barcode Studio**: Generate QR codes (URL/Text, Wi-Fi, Email, Phone) and barcodes (`CODE128`, `CODE39`, `EAN-13`, `UPC`, `ITF-14`, `MSI`) as PNG or SVG, plus scan QR codes from images or live webcam.
 - **Document & Text Diff Compare**: Compare two `.pdf`, `.docx`, `.md`, or text/code files with highlighted line or word differences.
