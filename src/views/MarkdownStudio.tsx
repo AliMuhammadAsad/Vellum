@@ -40,6 +40,7 @@ interface MarkdownStudioProps {
   handoff?: HandoffPayload | null
   onConsumeHandoff: () => void
   onNavigate: (tool: StudioToolId, payload?: HandoffPayload) => void
+  onDirtyChange?: (dirty: boolean) => void
   notify: (type: 'success' | 'error' | 'info', title: string, description?: string) => void
 }
 
@@ -115,10 +116,15 @@ export const MarkdownStudio: React.FC<MarkdownStudioProps> = ({
   handoff,
   onConsumeHandoff,
   onNavigate,
+  onDirtyChange,
   notify,
 }) => {
   const [title, setTitle] = useState('README')
   const [markdown, setMarkdown] = useState(SAMPLE_MD)
+
+  useEffect(() => {
+    onDirtyChange?.(markdown !== SAMPLE_MD && markdown.trim().length > 0)
+  }, [markdown, onDirtyChange])
   const [viewMode, setViewMode] = useState<'split' | 'edit' | 'preview'>('split')
   const [previewTheme, setPreviewTheme] = useState<'clean' | 'serif' | 'dark'>('clean')
   const [showToc, setShowToc] = useState(false)
@@ -277,7 +283,7 @@ export const MarkdownStudio: React.FC<MarkdownStudioProps> = ({
               }
               e.target.value = ''
             }}
-            className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+            className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
           >
             <option value="" disabled>
               Templates...
@@ -291,7 +297,7 @@ export const MarkdownStudio: React.FC<MarkdownStudioProps> = ({
 
           <button
             onClick={() => fileInputRef.current?.click()}
-            className="flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+            className="flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
           >
             <FolderOpen className="h-3.5 w-3.5" />
             Open (.md / .docx / .pdf)
@@ -314,14 +320,14 @@ export const MarkdownStudio: React.FC<MarkdownStudioProps> = ({
               notify('info', 'Markdown cleared')
             }}
             title="Clear markdown"
-            className="flex items-center gap-1 rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-600 hover:bg-rose-50 hover:text-rose-600 dark:border-slate-700 dark:text-slate-300"
+            className="flex items-center gap-1 rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-600 hover:bg-rose-50 hover:text-rose-600 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-rose-950/50 dark:hover:text-rose-400"
           >
             <X className="h-3.5 w-3.5" /> Clear
           </button>
 
           <button
             onClick={() => onNavigate('word-studio', { html: renderedHtml, fileName: `${title}.docx` })}
-            className="flex items-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-semibold text-blue-700 hover:bg-blue-100 dark:border-blue-900 dark:bg-blue-950/50 dark:text-blue-300"
+            className="flex items-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-semibold text-blue-700 hover:bg-blue-100 dark:border-blue-900 dark:bg-blue-950/50 dark:text-blue-300 dark:hover:bg-blue-900/60"
           >
             <FileText className="h-3.5 w-3.5" />
             Edit in Word Studio
@@ -332,13 +338,13 @@ export const MarkdownStudio: React.FC<MarkdownStudioProps> = ({
               downloadText(markdown, `${title || 'document'}.md`, 'text/markdown;charset=utf-8')
               notify('success', 'Markdown (.md) downloaded')
             }}
-            className="rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold hover:bg-slate-100 dark:border-slate-700"
+            className="rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
           >
             .MD
           </button>
           <button
             onClick={exportHtml}
-            className="rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold hover:bg-slate-100 dark:border-slate-700"
+            className="rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
           >
             .HTML
           </button>
@@ -350,7 +356,7 @@ export const MarkdownStudio: React.FC<MarkdownStudioProps> = ({
           </button>
           <button
             onClick={previewPdf}
-            className="flex items-center gap-1.5 rounded-xl border border-violet-200 bg-violet-50 px-3 py-2 text-xs font-semibold text-violet-700 hover:bg-violet-100 dark:border-violet-900 dark:bg-violet-950/50 dark:text-violet-300"
+            className="flex items-center gap-1.5 rounded-xl border border-violet-200 bg-violet-50 px-3 py-2 text-xs font-semibold text-violet-700 hover:bg-violet-100 dark:border-violet-900 dark:bg-violet-950/50 dark:text-violet-300 dark:hover:bg-violet-900/60"
           >
             <Eye className="h-3.5 w-3.5" /> Preview PDF
           </button>

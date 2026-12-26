@@ -29,6 +29,7 @@ import {
 import { DropZone } from '../components/DropZone'
 import { SmoothColorPicker } from '../components/SmoothColorPicker'
 import type { HandoffPayload, StudioToolId } from '../types/studio'
+import { generateSamplePhotoFile } from '../utils/sampleGenerator'
 import {
   downloadBlob,
   formatBytes,
@@ -59,6 +60,7 @@ interface PhotoStudioProps {
   onChangeTool: (tool: StudioToolId) => void
   handoff?: HandoffPayload | null
   onConsumeHandoff: () => void
+  onDirtyChange?: (dirty: boolean) => void
   notify: (type: 'success' | 'error' | 'info', title: string, description?: string) => void
 }
 
@@ -67,10 +69,15 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
   onChangeTool,
   handoff,
   onConsumeHandoff,
+  onDirtyChange,
   notify,
 }) => {
   // ---------------- SINGLE PHOTO & PASSPORT STUDIO ----------------
   const [photoFile, setPhotoFile] = useState<File | null>(null)
+
+  useEffect(() => {
+    onDirtyChange?.(!!photoFile)
+  }, [photoFile, onDirtyChange])
   const [originalCanvas, setOriginalCanvas] = useState<HTMLCanvasElement | null>(null)
   const [workingCanvas, setWorkingCanvas] = useState<HTMLCanvasElement | null>(null) // holds transparent cutout or original
   const [natW, setNatW] = useState(0)
@@ -114,6 +121,7 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
   const [cornerRadiusPct, setCornerRadiusPct] = useState(0)
   const [comparingOriginal, setComparingOriginal] = useState(false)
   const [estimatedBytes, setEstimatedBytes] = useState<number | null>(null)
+  const [photoOutputName, setPhotoOutputName] = useState('')
   const [panelTab, setPanelTab] = useState<'background' | 'resize' | 'adjust' | 'watermark' | 'sheet'>('background')
   const [wmEnabled, setWmEnabled] = useState(false)
   const [wmText, setWmText] = useState('© Vellum')
@@ -162,6 +170,7 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
         work.getContext('2d')!.drawImage(orig, 0, 0)
 
         setPhotoFile(file)
+        setPhotoOutputName(`${stripExtension(file.name)}_vellum`)
         setOriginalCanvas(orig)
         setWorkingCanvas(work)
         setNatW(w)
@@ -560,7 +569,8 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
       renderCompositeToCanvas(out, false)
       const ext = getExtensionForImageFormat(exportFormat)
       const blob = await encodeCanvasToFormatBlob(out, exportFormat, exportQuality)
-      downloadBlob(blob, `${stripExtension(photoFile.name)}_vellum.${ext}`)
+      const base = photoOutputName.trim() || `${stripExtension(photoFile.name)}_vellum`
+      downloadBlob(blob, `${base}.${ext}`)
       notify('success', 'Photo downloaded', `${out.width} × ${out.height} px (${formatBytes(blob.size)})`)
     } catch (e) {
       notify('error', 'Download failed', String(e))
@@ -759,13 +769,31 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
       {activeTool === 'photo-studio' && (
         <div>
           {!photoFile ? (
-            <DropZone
-              accept={ACCEPTED_IMAGE_EXTENSIONS}
-              accent="emerald"
-              onFiles={(files) => void loadPhoto(files[0])}
-              title="Drop any photo (PNG, JPG, HEIC, SVG, TIFF, WebP, BMP, AVIF)"
-              subtitle="Remove & replace backgrounds (White, Blue, Custom), crop to passport sizes, adjust colors, and export print-ready sheets."
-            />
+            <div className="space-y-3">
+              <DropZone
+                accept={ACCEPTED_IMAGE_EXTENSIONS}
+                accent="emerald"
+                onFiles={(files) => void loadPhoto(files[0])}
+                title="Drop any photo or press Ctrl+V to paste from clipboard"
+                subtitle="Supports PNG, JPG, HEIC, SVG, TIFF, WebP, BMP, AVIF. Remove & replace backgrounds, crop passport sizes, and print sheets."
+              />
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-white px-4 py-3 text-xs dark:border-slate-800 dark:bg-slate-900">
+                <div className="flex flex-wrap items-center gap-3 text-slate-600 dark:text-slate-300">
+                  <span className="font-semibold text-emerald-600 dark:text-emerald-400">✓ Instant offline BG removal</span>
+                  <span>• Passport 300/600 DPI PDF sheets</span>
+                  <span>• Deep Cutout downloads model from CDN on first use</span>
+                </div>
+                <button
+                  onClick={async () => {
+                    const sample = await generateSamplePhotoFile()
+                    void loadPhoto(sample)
+                  }}
+                  className="rounded-xl bg-emerald-50 px-3 py-1.5 font-semibold text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-950/60 dark:text-emerald-300 dark:hover:bg-emerald-900/60"
+                >
+                  Try with Sample Portrait
+                </button>
+              </div>
+            </div>
           ) : (
             <div className="grid gap-6 lg:grid-cols-12">
               {/* Left: Live Canvas Stage */}
@@ -819,7 +847,7 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
                       className={`flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold select-none ${
                         comparingOriginal
                           ? 'bg-amber-500 text-white'
-                          : 'bg-slate-100 text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300'
+                          : 'bg-slate-100 text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700'
                       }`}
                       title="Press and hold to compare with original photo"
                     >
@@ -838,7 +866,7 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
                         setOriginalCanvas(null)
                         setWorkingCanvas(null)
                       }}
-                      className="rounded-lg border border-slate-200 px-2.5 py-1 font-semibold hover:bg-slate-100 dark:border-slate-700"
+                      className="rounded-lg border border-slate-200 px-2.5 py-1 font-semibold hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
                     >
                       New Photo
                     </button>
@@ -1535,6 +1563,34 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
                       />
                     </label>
                   </div>
+                  <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[11px] font-semibold text-slate-400">Filename:</span>
+                      <input
+                        value={photoOutputName}
+                        onChange={(e) => setPhotoOutputName(e.target.value)}
+                        className="w-40 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-xs font-semibold text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                      />
+                    </div>
+                    {estimatedBytes !== null && photoFile && (
+                      <div className="flex items-center gap-1.5 rounded-full bg-slate-100 px-2.5 py-1 text-[11px] font-semibold dark:bg-slate-800">
+                        <span className="text-slate-500">
+                          {formatBytes(photoFile.size)} -&gt; {formatBytes(estimatedBytes)}
+                        </span>
+                        <span
+                          className={
+                            estimatedBytes <= photoFile.size
+                              ? 'text-emerald-600 dark:text-emerald-400'
+                              : 'text-amber-600 dark:text-amber-400'
+                          }
+                        >
+                          {estimatedBytes <= photoFile.size
+                            ? `(-${Math.round((1 - estimatedBytes / photoFile.size) * 100)}%)`
+                            : `(+${Math.round((estimatedBytes / photoFile.size - 1) * 100)}%)`}
+                        </span>
+                      </div>
+                    )}
+                  </div>
                   <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-3">
                     <button
                       onClick={() => void downloadEditedPhoto()}
@@ -1640,7 +1696,7 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
                 <div className="flex items-center gap-2">
                   <button
                     onClick={() => setBatchFiles([])}
-                    className="rounded-xl border border-slate-200 px-3 py-2 font-semibold hover:bg-slate-100 dark:border-slate-700"
+                    className="rounded-xl border border-slate-200 px-3 py-2 font-semibold hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
                   >
                     Clear
                   </button>

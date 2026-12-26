@@ -179,7 +179,7 @@ export const ConverterHub: React.FC<ConverterHubProps> = ({
                   setSourceHtml('')
                   setSourceMd('')
                 }}
-                className="flex items-center gap-1 rounded-xl border border-slate-200 px-3 py-1 text-xs font-semibold text-slate-600 hover:bg-rose-50 hover:text-rose-600 dark:border-slate-700 dark:text-slate-300"
+                className="flex items-center gap-1 rounded-xl border border-slate-200 px-3 py-1 text-xs font-semibold text-slate-600 hover:bg-rose-50 hover:text-rose-600 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-rose-950/50 dark:hover:text-rose-400"
               >
                 <X className="h-3.5 w-3.5" /> Clear File
               </button>
@@ -218,7 +218,7 @@ export const ConverterHub: React.FC<ConverterHubProps> = ({
                 onClick={() =>
                   onNavigate('word-studio', { html: sourceHtml, fileName: sourceFile.name })
                 }
-                className="flex items-center gap-2 rounded-xl bg-white px-4 py-2.5 text-xs font-bold text-blue-700 shadow-xs ring-1 ring-blue-200 hover:bg-blue-50 dark:bg-slate-900 dark:text-blue-300 dark:ring-blue-900"
+                className="flex items-center gap-2 rounded-xl bg-white px-4 py-2.5 text-xs font-bold text-blue-700 shadow-xs ring-1 ring-blue-200 hover:bg-blue-50 dark:bg-slate-900 dark:text-blue-300 dark:ring-blue-900 dark:hover:bg-blue-950/60"
               >
                 <FileText className="h-4 w-4" />
                 Open in Word Studio <ArrowRight className="h-3.5 w-3.5" />
@@ -227,7 +227,7 @@ export const ConverterHub: React.FC<ConverterHubProps> = ({
                 onClick={() =>
                   onNavigate('markdown-studio', { markdown: sourceMd, fileName: sourceFile.name })
                 }
-                className="flex items-center gap-2 rounded-xl bg-white px-4 py-2.5 text-xs font-bold text-violet-700 shadow-xs ring-1 ring-violet-200 hover:bg-violet-50 dark:bg-slate-900 dark:text-violet-300 dark:ring-violet-900"
+                className="flex items-center gap-2 rounded-xl bg-white px-4 py-2.5 text-xs font-bold text-violet-700 shadow-xs ring-1 ring-violet-200 hover:bg-violet-50 dark:bg-slate-900 dark:text-violet-300 dark:ring-violet-900 dark:hover:bg-violet-950/60"
               >
                 <FileCode2 className="h-4 w-4" />
                 Open in Markdown Studio <ArrowRight className="h-3.5 w-3.5" />

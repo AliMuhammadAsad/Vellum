@@ -48,6 +48,7 @@ export const DropZone: React.FC<DropZoneProps> = ({
 
   return (
     <div
+      data-vellum-dropzone="true"
       onClick={() => inputRef.current?.click()}
       onDragOver={(e) => {
         e.preventDefault()

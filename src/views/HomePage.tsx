@@ -38,6 +38,7 @@ import {
 
 interface HomePageProps {
   onNavigate: (tool: StudioToolId, handoff?: HandoffPayload) => void
+  onOpenSearch?: () => void
 }
 
 const TOOL_ICON: Record<StudioToolId, React.ComponentType<{ className?: string }>> = {
@@ -114,7 +115,7 @@ const FILTER_TABS: { id: 'all' | ToolCategory; label: string }[] = [
   { id: 'utilities', label: 'Archives, Ebook, Font & Extras' },
 ]
 
-export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
+export const HomePage: React.FC<HomePageProps> = ({ onNavigate, onOpenSearch }) => {
   const [filter, setFilter] = useState<'all' | ToolCategory>('all')
   const [detectedFiles, setDetectedFiles] = useState<File[] | null>(null)
 
@@ -333,7 +334,14 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
             All Studios & Tools
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            Pick a tool or press <kbd className="rounded bg-slate-200 px-1.5 py-0.5 font-mono text-[10px] dark:bg-slate-800">Ctrl+K</kbd> anytime to jump anywhere.
+            Pick a tool or{' '}
+            <button
+              onClick={onOpenSearch}
+              className="inline-flex items-center gap-1 rounded-md bg-slate-200/80 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-700 transition hover:bg-indigo-100 hover:text-indigo-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-indigo-950 dark:hover:text-indigo-300"
+            >
+              press Ctrl+K
+            </button>{' '}
+            anytime to jump anywhere, or drop any file anywhere on the page.
           </p>
         </div>
 

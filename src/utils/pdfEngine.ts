@@ -107,6 +107,19 @@ function hexToRgb(hex: string) {
   return rgb(isNaN(r) ? 0 : r, isNaN(g) ? 0 : g, isNaN(b) ? 0 : b)
 }
 
+export function hasNonLatinPdfChars(text: string): boolean {
+  const normalized = text
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/[\u201C\u201D]/g, '"')
+    .replace(/\u2013/g, '-')
+    .replace(/\u2014/g, '--')
+    .replace(/\u2026/g, '...')
+    .replace(/\u2022/g, '*')
+    .replace(/\u00A0/g, ' ')
+    .replace(/\r?\n/g, ' ')
+  return /[^\x20-\x7E\xA0-\xFF\u20AC]/.test(normalized)
+}
+
 function sanitizePdfText(text: string): string {
   return text
     .replace(/[\u2018\u2019]/g, "'")
@@ -116,7 +129,27 @@ function sanitizePdfText(text: string): string {
     .replace(/\u2026/g, '...')
     .replace(/\u2022/g, '*')
     .replace(/\u00A0/g, ' ')
-    .replace(/[^\x20-\x7E\xA0-\xFF]/g, ' ')
+    .replace(/[^\x20-\x7E\xA0-\xFF\u20AC]/g, ' ')
+}
+
+async function loadUnencryptedPdf(data: ArrayBuffer, label = 'This PDF'): Promise<PDFDocument> {
+  try {
+    const doc = await PDFDocument.load(data.slice(0))
+    if (doc.isEncrypted) {
+      throw new Error(
+        `${label} is password-protected. Unlock it first in PDF Suite -> Utilities -> Unlock PDF.`,
+      )
+    }
+    return doc
+  } catch (err) {
+    const msg = String(err)
+    if (/encrypt|password/i.test(msg)) {
+      throw new Error(
+        `${label} is password-protected. Unlock it first in PDF Suite -> Utilities -> Unlock PDF.`,
+      )
+    }
+    throw err
+  }
 }
 
 async function normalizeDataUrlForPdf(
@@ -321,7 +354,7 @@ export async function mergePdfs(files: File[]): Promise<Uint8Array> {
   const merged = await PDFDocument.create()
   for (const file of files) {
     const buf = await readFileAsArrayBuffer(file)
-    const src = await PDFDocument.load(buf, { ignoreEncryption: true })
+    const src = await loadUnencryptedPdf(buf, `"${file.name}"`)
     const copiedPages = await merged.copyPages(src, src.getPageIndices())
     copiedPages.forEach((p) => merged.addPage(p))
   }
@@ -332,7 +365,7 @@ export async function organizePdf(
   data: ArrayBuffer,
   pageSpecs: { pageIndex: number; rotation: number }[],
 ): Promise<Uint8Array> {
-  const src = await PDFDocument.load(data.slice(0), { ignoreEncryption: true })
+  const src = await loadUnencryptedPdf(data, 'This PDF')
   const out = await PDFDocument.create()
   const indices = pageSpecs.map((s) => s.pageIndex)
   const copied = await out.copyPages(src, indices)
@@ -352,7 +385,7 @@ export async function splitPdfToZip(
   data: ArrayBuffer,
   baseName: string,
 ): Promise<Blob> {
-  const src = await PDFDocument.load(data.slice(0), { ignoreEncryption: true })
+  const src = await loadUnencryptedPdf(data, `"${baseName}"`)
   const zip = new JSZip()
   const total = src.getPageCount()
   for (let i = 0; i < total; i++) {
@@ -554,7 +587,7 @@ export async function watermarkAndNumberPdf(
     stripMetadata?: boolean
   },
 ): Promise<Uint8Array> {
-  const pdf = await PDFDocument.load(data.slice(0), { ignoreEncryption: true })
+  const pdf = await loadUnencryptedPdf(data, 'This PDF')
   const font = await pdf.embedFont(StandardFonts.HelveticaBold)
   const regularFont = await pdf.embedFont(StandardFonts.Helvetica)
   const pages = pdf.getPages()
@@ -657,17 +690,40 @@ export async function applyPdfAnnotations(
   data: ArrayBuffer,
   annotations: PdfAnnotation[],
 ): Promise<Uint8Array> {
-  const pdf = await PDFDocument.load(data.slice(0), { ignoreEncryption: true })
+  const pdf = await loadUnencryptedPdf(data, 'This PDF')
   const fontRegular = await pdf.embedFont(StandardFonts.Helvetica)
   const fontBold = await pdf.embedFont(StandardFonts.HelveticaBold)
   const fontItalic = await pdf.embedFont(StandardFonts.HelveticaOblique)
   const fontBoldItalic = await pdf.embedFont(StandardFonts.HelveticaBoldOblique)
-  const pages = pdf.getPages()
 
+  // Any page with a whiteout/redaction box is flattened to pixels so underlying text is physically removed.
+  const redactedPages = new Set(
+    annotations.filter((a) => a.type === 'whiteout').map((a) => a.pageNumber),
+  )
+
+  const mapVisualToPdf = (
+    nx: number,
+    ny: number,
+    width: number,
+    height: number,
+    rot: number,
+  ): { x: number; y: number } => {
+    if (rot === 90) return { x: ny * width, y: nx * height }
+    if (rot === 180) return { x: (1 - nx) * width, y: ny * height }
+    if (rot === 270) return { x: (1 - ny) * width, y: (1 - nx) * height }
+    return { x: nx * width, y: (1 - ny) * height }
+  }
+
+  // 1. Vector annotations for non-redacted pages (with full rotation support)
+  const pages = pdf.getPages()
   for (const ann of annotations) {
+    if (redactedPages.has(ann.pageNumber)) continue
     const page = pages[ann.pageNumber - 1]
     if (!page) continue
     const { width, height } = page.getSize()
+    const rot = ((page.getRotation().angle % 360) + 360) % 360
+    const visW = rot === 90 || rot === 270 ? height : width
+    const visH = rot === 90 || rot === 270 ? width : height
 
     if (ann.type === 'text') {
       const font =
@@ -681,63 +737,169 @@ export async function applyPdfAnnotations(
       const color = hexToRgb(ann.color)
       const lines = ann.text.split(/\r?\n/).map(sanitizePdfText)
       lines.forEach((line, i) => {
-        const px = ann.x * width
-        const py = height - ann.y * height - ann.fontSize * (i + 1)
+        const lineOffsetNormY = (ann.fontSize * (i + 1)) / visH
+        const pt = mapVisualToPdf(ann.x, ann.y + lineOffsetNormY, width, height, rot)
         page.drawText(line, {
-          x: px,
-          y: py,
+          x: pt.x,
+          y: pt.y,
           size: ann.fontSize,
           font,
           color,
+          rotate: rot ? degrees(rot) : undefined,
         })
         if (ann.underline && line.trim()) {
           const tw = font.widthOfTextAtSize(line, ann.fontSize)
+          const pStart = mapVisualToPdf(
+            ann.x,
+            ann.y + (ann.fontSize * (i + 1) + 2) / visH,
+            width,
+            height,
+            rot,
+          )
+          const pEnd = mapVisualToPdf(
+            ann.x + tw / visW,
+            ann.y + (ann.fontSize * (i + 1) + 2) / visH,
+            width,
+            height,
+            rot,
+          )
           page.drawLine({
-            start: { x: px, y: py - 2 },
-            end: { x: px + tw, y: py - 2 },
+            start: pStart,
+            end: pEnd,
             thickness: Math.max(0.8, ann.fontSize * 0.06),
             color,
           })
         }
       })
-    } else if (ann.type === 'rect' || ann.type === 'highlight' || ann.type === 'whiteout') {
-      const px = ann.x * width
-      const pw = ann.width * width
-      const ph = ann.height * height
-      const py = height - ann.y * height - ph
+    } else if (ann.type === 'rect' || ann.type === 'highlight') {
+      const pBL = mapVisualToPdf(ann.x, ann.y + ann.height, width, height, rot)
+      const pw = ann.width * visW
+      const ph = ann.height * visH
       page.drawRectangle({
-        x: px,
-        y: py,
+        x: pBL.x,
+        y: pBL.y,
         width: pw,
         height: ph,
-        color: hexToRgb(ann.type === 'whiteout' ? '#ffffff' : ann.color),
-        opacity: ann.type === 'whiteout' ? 1 : ann.opacity,
+        color: hexToRgb(ann.color),
+        opacity: ann.opacity,
+        rotate: rot ? degrees(rot) : undefined,
       })
     } else if (ann.type === 'image') {
       const norm = await normalizeDataUrlForPdf(ann.dataUrl)
-      const embedded = norm.format === 'png' ? await pdf.embedPng(norm.bytes) : await pdf.embedJpg(norm.bytes)
-      const px = ann.x * width
-      const pw = ann.width * width
-      const ph = ann.height * height
-      const py = height - ann.y * height - ph
+      const embedded =
+        norm.format === 'png' ? await pdf.embedPng(norm.bytes) : await pdf.embedJpg(norm.bytes)
+      const pBL = mapVisualToPdf(ann.x, ann.y + ann.height, width, height, rot)
+      const pw = ann.width * visW
+      const ph = ann.height * visH
       page.drawImage(embedded, {
-        x: px,
-        y: py,
+        x: pBL.x,
+        y: pBL.y,
         width: pw,
         height: ph,
+        rotate: rot ? degrees(rot) : undefined,
       })
     } else if (ann.type === 'draw' && ann.points.length > 1) {
       const color = hexToRgb(ann.color)
       for (let i = 1; i < ann.points.length; i++) {
-        const p1 = ann.points[i - 1]
-        const p2 = ann.points[i]
+        const p1 = mapVisualToPdf(ann.points[i - 1].x, ann.points[i - 1].y, width, height, rot)
+        const p2 = mapVisualToPdf(ann.points[i].x, ann.points[i].y, width, height, rot)
         page.drawLine({
-          start: { x: p1.x * width, y: height - p1.y * height },
-          end: { x: p2.x * width, y: height - p2.y * height },
+          start: p1,
+          end: p2,
           thickness: ann.strokeWidth,
           color,
         })
       }
+    }
+  }
+
+  // 2. True Redaction: rasterize any page containing whiteout/redaction boxes onto a high-res canvas
+  // and replace the page so underlying text objects are permanently destroyed.
+  if (redactedPages.size > 0) {
+    const { pdf: srcPdf, destroy } = await openPdfDocument(data)
+    try {
+      const sortedRedacted = Array.from(redactedPages).sort((a, b) => a - b)
+      for (const pageNum of sortedRedacted) {
+        const pageIdx = pageNum - 1
+        if (pageIdx < 0 || pageIdx >= srcPdf.numPages) continue
+        const jsPage = await srcPdf.getPage(pageNum)
+        const baseVp = jsPage.getViewport({ scale: 1 })
+        const scale = 2.0
+        const renderVp = jsPage.getViewport({ scale })
+        const canvas = document.createElement('canvas')
+        canvas.width = Math.max(1, Math.floor(renderVp.width))
+        canvas.height = Math.max(1, Math.floor(renderVp.height))
+        const ctx = canvas.getContext('2d')!
+        ctx.fillStyle = '#ffffff'
+        ctx.fillRect(0, 0, canvas.width, canvas.height)
+        await jsPage.render({ canvasContext: ctx, viewport: renderVp, canvas }).promise
+        jsPage.cleanup()
+
+        const cw = canvas.width
+        const ch = canvas.height
+        const pageAnns = annotations.filter((a) => a.pageNumber === pageNum)
+
+        for (const ann of pageAnns) {
+          if (ann.type === 'whiteout' || ann.type === 'rect' || ann.type === 'highlight') {
+            ctx.save()
+            ctx.globalAlpha = ann.type === 'whiteout' ? 1 : ann.opacity
+            ctx.fillStyle = ann.type === 'whiteout' ? '#ffffff' : ann.color
+            ctx.fillRect(ann.x * cw, ann.y * ch, ann.width * cw, ann.height * ch)
+            ctx.restore()
+          } else if (ann.type === 'text') {
+            ctx.save()
+            const fontPx = ann.fontSize * scale
+            ctx.font = `${ann.italic ? 'italic ' : ''}${ann.bold ? 'bold ' : ''}${fontPx}px Helvetica, Arial, sans-serif`
+            ctx.fillStyle = ann.color
+            ctx.textBaseline = 'top'
+            ann.text.split(/\r?\n/).forEach((line, i) => {
+              const tx = ann.x * cw
+              const ty = ann.y * ch + i * fontPx * 1.15
+              ctx.fillText(line, tx, ty)
+              if (ann.underline && line.trim()) {
+                const tw = ctx.measureText(line).width
+                ctx.fillRect(tx, ty + fontPx, tw, Math.max(1, fontPx * 0.06))
+              }
+            })
+            ctx.restore()
+          } else if (ann.type === 'image') {
+            const imgEl = await new Promise<HTMLImageElement>((resolve, reject) => {
+              const el = new Image()
+              el.onload = () => resolve(el)
+              el.onerror = () => reject(new Error('Failed to decode annotation image'))
+              el.src = ann.dataUrl
+            })
+            ctx.drawImage(imgEl, ann.x * cw, ann.y * ch, ann.width * cw, ann.height * ch)
+          } else if (ann.type === 'draw' && ann.points.length > 1) {
+            ctx.save()
+            ctx.strokeStyle = ann.color
+            ctx.lineWidth = ann.strokeWidth * scale
+            ctx.lineCap = 'round'
+            ctx.lineJoin = 'round'
+            ctx.beginPath()
+            ctx.moveTo(ann.points[0].x * cw, ann.points[0].y * ch)
+            for (let i = 1; i < ann.points.length; i++) {
+              ctx.lineTo(ann.points[i].x * cw, ann.points[i].y * ch)
+            }
+            ctx.stroke()
+            ctx.restore()
+          }
+        }
+
+        const blob = await canvasToBlobSafe(canvas, 'image/jpeg', 0.94)
+        const jpgBytes = new Uint8Array(await blob.arrayBuffer())
+        const embedded = await pdf.embedJpg(jpgBytes)
+        pdf.removePage(pageIdx)
+        const flatPage = pdf.insertPage(pageIdx, [baseVp.width, baseVp.height])
+        flatPage.drawImage(embedded, {
+          x: 0,
+          y: 0,
+          width: baseVp.width,
+          height: baseVp.height,
+        })
+      }
+    } finally {
+      await destroy()
     }
   }
 
@@ -786,7 +948,7 @@ export async function cropPdfMargins(
   data: ArrayBuffer,
   marginsPct: { top: number; bottom: number; left: number; right: number },
 ): Promise<Uint8Array> {
-  const pdf = await PDFDocument.load(data.slice(0), { ignoreEncryption: true })
+  const pdf = await loadUnencryptedPdf(data, 'This PDF')
   pdf.getPages().forEach((page) => {
     const { width, height } = page.getSize()
     const left = (marginsPct.left / 100) * width
@@ -866,7 +1028,7 @@ export async function applyHeaderFooterAndMeta(
     subject?: string
   },
 ): Promise<Uint8Array> {
-  const pdf = await PDFDocument.load(data.slice(0), { ignoreEncryption: true })
+  const pdf = await loadUnencryptedPdf(data, 'This PDF')
   const font = await pdf.embedFont(StandardFonts.Helvetica)
 
   if (options.title !== undefined && options.title.trim()) pdf.setTitle(options.title.trim())
@@ -925,7 +1087,7 @@ export async function protectPdf(
   },
 ): Promise<Uint8Array> {
   // Normalize via pdf-lib first so object streams are compatible with standard encryption
-  const doc = await PDFDocument.load(data.slice(0), { ignoreEncryption: true })
+  const doc = await loadUnencryptedPdf(data, 'This PDF')
   const normalizedBytes = await doc.save({ useObjectStreams: false })
   return encryptPDF(normalizedBytes, userPassword, {
     ownerPassword: options.ownerPassword || userPassword,
@@ -988,7 +1150,7 @@ export async function unlockPdf(
 export async function flattenPdfForms(
   data: ArrayBuffer,
 ): Promise<{ bytes: Uint8Array; fieldCount: number }> {
-  const pdf = await PDFDocument.load(data.slice(0), { ignoreEncryption: true })
+  const pdf = await loadUnencryptedPdf(data, 'This PDF')
   const form = pdf.getForm()
   const fields = form.getFields()
   const fieldCount = fields.length

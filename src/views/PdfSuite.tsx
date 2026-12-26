@@ -26,6 +26,7 @@ import {
   Lock,
   MousePointer2,
   PenTool,
+  Redo2,
   RotateCw,
   Scissors,
   Signature,
@@ -58,6 +59,7 @@ import {
   cropPdfMargins,
   extractEmbeddedImagesFromPdf,
   flattenPdfForms,
+  hasNonLatinPdfChars,
   imagesToPdf,
   mergePdfs,
   openPdfDocument,
@@ -77,11 +79,14 @@ import {
   type PdfRenderedPage,
 } from '../utils/pdfEngine'
 
+import { generateSamplePdfFile } from '../utils/sampleGenerator'
+
 interface PdfSuiteProps {
   activeTool: StudioToolId
   onChangeTool: (tool: StudioToolId) => void
   handoff?: HandoffPayload | null
   onConsumeHandoff: () => void
+  onDirtyChange?: (dirty: boolean) => void
   notify: (type: 'success' | 'error' | 'info', title: string, description?: string) => void
 }
 
@@ -99,6 +104,7 @@ export const PdfSuite: React.FC<PdfSuiteProps> = ({
   onChangeTool,
   handoff,
   onConsumeHandoff,
+  onDirtyChange,
   notify,
 }) => {
   // ---------------- 1. PDF EDITOR STATE ----------------
@@ -197,8 +203,64 @@ export const PdfSuite: React.FC<PdfSuiteProps> = ({
   const [stripMeta, setStripMeta] = useState(false)
   const [compressQuality, setCompressQuality] = useState(0.65)
   const [compressScale, setCompressScale] = useState(1.25)
+  const [compressStats, setCompressStats] = useState<{ orig: number; next: number } | null>(null)
+  const [redoStack, setRedoStack] = useState<PdfAnnotation[]>([])
+  const [editOutputName, setEditOutputName] = useState('')
 
   const [busy, setBusy] = useState(false)
+
+  useEffect(() => {
+    onDirtyChange?.(annotations.length > 0 || !!editFile)
+  }, [annotations.length, editFile, onDirtyChange])
+
+  const undoLastAnnotation = useCallback(() => {
+    setAnnotations((prev) => {
+      if (!prev.length) return prev
+      const popped = prev[prev.length - 1]
+      setRedoStack((r) => [...r, popped])
+      return prev.slice(0, -1)
+    })
+  }, [])
+
+  const redoLastAnnotation = useCallback(() => {
+    setRedoStack((prev) => {
+      if (!prev.length) return prev
+      const restored = prev[prev.length - 1]
+      setAnnotations((a) => [...a, restored])
+      return prev.slice(0, -1)
+    })
+  }, [])
+
+  // Keyboard shortcuts for PDF Editor (Undo, Redo, Delete selected, Escape)
+  useEffect(() => {
+    if (activeTool !== 'pdf-edit' || !editFile) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null
+      const inInput =
+        target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
+      if (inInput) return
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) {
+        e.preventDefault()
+        undoLastAnnotation()
+      } else if (
+        (e.ctrlKey || e.metaKey) &&
+        (e.key.toLowerCase() === 'y' || (e.key.toLowerCase() === 'z' && e.shiftKey))
+      ) {
+        e.preventDefault()
+        redoLastAnnotation()
+      } else if ((e.key === 'Delete' || e.key === 'Backspace') && selectedAnnId) {
+        e.preventDefault()
+        setAnnotations((prev) => prev.filter((a) => a.id !== selectedAnnId))
+        setSelectedAnnId(null)
+      } else if (e.key === 'Escape') {
+        setSelectedAnnId(null)
+        setEditingTextId(null)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [activeTool, editFile, selectedAnnId, undoLastAnnotation, redoLastAnnotation])
 
   // Render active editor page whenever page or buffer changes
   useEffect(() => {
@@ -238,10 +300,12 @@ export const PdfSuite: React.FC<PdfSuiteProps> = ({
           await destroy()
         }
         setEditFile(file)
+        setEditOutputName(`${stripExtension(file.name)}_edited`)
         setEditBuffer(buf)
         setEditPageCount(numPages)
         setEditCurrentPage(1)
         setAnnotations([])
+        setRedoStack([])
         setSelectedAnnId(null)
         notify('success', `Loaded ${file.name}`, `${numPages} page(s) ready to edit`)
       } catch (e) {
@@ -253,7 +317,7 @@ export const PdfSuite: React.FC<PdfSuiteProps> = ({
     [notify],
   )
 
-  const getNormalizedCoords = (e: React.MouseEvent) => {
+  const getNormalizedCoords = (e: React.PointerEvent | React.MouseEvent) => {
     const rect = pageContainerRef.current!.getBoundingClientRect()
     return {
       x: Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width)),
@@ -261,8 +325,15 @@ export const PdfSuite: React.FC<PdfSuiteProps> = ({
     }
   }
 
-  const handleCanvasMouseDown = (e: React.MouseEvent) => {
+  const handleCanvasPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!renderedPage) return
+    if (editMode !== 'select') {
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId)
+      } catch {
+        // ignore if pointer capture unavailable
+      }
+    }
     const pt = getNormalizedCoords(e)
     if (editMode === 'text') {
       const id = uid('txt')
@@ -282,6 +353,7 @@ export const PdfSuite: React.FC<PdfSuiteProps> = ({
           underline: false,
         },
       ])
+      setRedoStack([])
       setSelectedAnnId(id)
       setEditingTextId(id)
       setEditMode('select')
@@ -295,7 +367,7 @@ export const PdfSuite: React.FC<PdfSuiteProps> = ({
     }
   }
 
-  const handleCanvasMouseMove = (e: React.MouseEvent) => {
+  const handleCanvasPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!renderedPage) return
     const pt = getNormalizedCoords(e)
     if (resizingAnn) {
@@ -359,7 +431,7 @@ export const PdfSuite: React.FC<PdfSuiteProps> = ({
     }
   }
 
-  const handleCanvasMouseUp = () => {
+  const handleCanvasPointerUp = () => {
     if (resizingAnn) {
       setResizingAnn(null)
       return
@@ -446,12 +518,33 @@ export const PdfSuite: React.FC<PdfSuiteProps> = ({
     if (!editBuffer || !editFile) return
     try {
       setBusy(true)
+      const hasNonLatin = annotations.some((a) => a.type === 'text' && hasNonLatinPdfChars(a.text))
+      const redactedCount = new Set(
+        annotations.filter((a) => a.type === 'whiteout').map((a) => a.pageNumber),
+      ).size
       const bytes = await applyPdfAnnotations(editBuffer, annotations)
+      const outName = (editOutputName.trim() || `${stripExtension(editFile.name)}_edited`).replace(
+        /\.pdf$/i,
+        '',
+      )
       downloadBlob(
         new Blob([bytes.slice()], { type: 'application/pdf' }),
-        `${stripExtension(editFile.name)}_edited.pdf`,
+        `${outName}.pdf`,
       )
-      notify('success', 'Edited PDF downloaded', `${annotations.length} annotation(s) embedded cleanly.`)
+      if (hasNonLatin) {
+        notify(
+          'info',
+          'Non-Latin characters detected',
+          'Standard PDF fonts only support Latin scripts and €. Non-Latin characters (e.g. Urdu/Arabic/CJK) may appear blank.',
+        )
+      }
+      notify(
+        'success',
+        'Edited PDF downloaded',
+        redactedCount > 0
+          ? `${annotations.length} annotation(s) applied. ${redactedCount} redacted page(s) flattened so erased text cannot be copied.`
+          : `${annotations.length} annotation(s) embedded cleanly.`,
+      )
     } catch (e) {
       notify('error', 'Export failed', String(e))
     } finally {
@@ -719,6 +812,13 @@ export const PdfSuite: React.FC<PdfSuiteProps> = ({
     if (!utilFile) return
     setBusy(true)
     try {
+      if (wmText && hasNonLatinPdfChars(wmText)) {
+        notify(
+          'info',
+          'Non-Latin watermark text',
+          'Standard PDF fonts only support Latin characters and €. Non-Latin scripts may be omitted.',
+        )
+      }
       const buf = await readFileAsArrayBuffer(utilFile)
       const bytes = await watermarkAndNumberPdf(buf, {
         watermarkText: wmText,
@@ -747,6 +847,7 @@ export const PdfSuite: React.FC<PdfSuiteProps> = ({
     try {
       const buf = await readFileAsArrayBuffer(utilFile)
       const bytes = await compressPdfByRasterizing(buf, compressQuality, compressScale)
+      setCompressStats({ orig: utilFile.size, next: bytes.byteLength })
       const savedPct = Math.round((1 - bytes.byteLength / utilFile.size) * 100)
       downloadBlob(
         new Blob([bytes.slice()], { type: 'application/pdf' }),
@@ -755,7 +856,7 @@ export const PdfSuite: React.FC<PdfSuiteProps> = ({
       notify(
         'success',
         'Compressed PDF downloaded',
-        `${formatBytes(utilFile.size)} → ${formatBytes(bytes.byteLength)} (${savedPct >= 0 ? `${savedPct}% smaller` : 're-encoded'})`,
+        `${formatBytes(utilFile.size)} -> ${formatBytes(bytes.byteLength)} (${savedPct >= 0 ? `${savedPct}% smaller` : `${Math.abs(savedPct)}% larger, try lower quality`})`,
       )
     } catch (e) {
       notify('error', 'Compression failed', String(e))
@@ -991,13 +1092,34 @@ export const PdfSuite: React.FC<PdfSuiteProps> = ({
       {activeTool === 'pdf-edit' && (
         <div>
           {!editFile ? (
-            <DropZone
-              accept=".pdf,application/pdf"
-              accent="rose"
-              onFiles={(files) => void loadEditPdf(files[0])}
-              title="Drop a PDF to edit, annotate, or insert images"
-              subtitle="Add text, insert logos/signatures, highlight, whiteout/redact, or draw freehand."
-            />
+            <div className="space-y-3">
+              <DropZone
+                accept=".pdf,application/pdf"
+                accent="rose"
+                onFiles={(files) => void loadEditPdf(files[0])}
+                title="Drop a PDF to edit, annotate, sign, or redact"
+                subtitle="Add text, insert logos/signatures, highlight, permanently redact, or draw freehand. Works with mouse & touch."
+              />
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-white px-4 py-3 text-xs dark:border-slate-800 dark:bg-slate-900">
+                <div className="flex flex-wrap items-center gap-3 text-slate-600 dark:text-slate-300">
+                  <span className="font-semibold text-emerald-600 dark:text-emerald-400">✓ True Redaction (flattens page)</span>
+                  <span>• Rotated scan support</span>
+                  <span>• Ctrl+Z / Ctrl+Y undo & redo</span>
+                </div>
+                <button
+                  onClick={async () => {
+                    const sample = await generateSamplePdfFile()
+                    void loadEditPdf(sample)
+                  }}
+                  className="rounded-xl bg-rose-50 px-3 py-1.5 font-semibold text-rose-700 hover:bg-rose-100 dark:bg-rose-950/60 dark:text-rose-300 dark:hover:bg-rose-900/60"
+                >
+                  Try with Sample PDF
+                </button>
+              </div>
+              <p className="text-center text-[11px] text-slate-400 sm:hidden">
+                Heavy PDF annotation & rendering works fastest on desktop or modern devices.
+              </p>
+            </div>
           ) : (
             <div className="space-y-4">
               {/* Sticky Editor Toolbar (stays visible as you scroll long PDFs) */}
@@ -1010,7 +1132,7 @@ export const PdfSuite: React.FC<PdfSuiteProps> = ({
                       { id: 'draw', label: 'Draw / Sign', icon: PenTool },
                       { id: 'highlight', label: 'Highlight', icon: Highlighter },
                       { id: 'rect', label: 'Box', icon: Square },
-                      { id: 'whiteout', label: 'Whiteout', icon: Eraser },
+                      { id: 'whiteout', label: 'Redact (Flattens)', icon: Eraser },
                     ] as const
                   ).map((tool) => {
                     const Icon = tool.icon
@@ -1021,7 +1143,7 @@ export const PdfSuite: React.FC<PdfSuiteProps> = ({
                         className={`flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
                           editMode === tool.id
                             ? 'bg-slate-900 text-white dark:bg-rose-600'
-                            : 'bg-slate-100 text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-200'
+                            : 'bg-slate-100 text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700'
                         }`}
                       >
                         <Icon className="h-3.5 w-3.5" />
@@ -1032,14 +1154,14 @@ export const PdfSuite: React.FC<PdfSuiteProps> = ({
 
                   <button
                     onClick={() => setSigModalOpen(true)}
-                    className="flex items-center gap-1.5 rounded-xl bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100 dark:bg-rose-950/60 dark:text-rose-300"
+                    className="flex items-center gap-1.5 rounded-xl bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100 dark:bg-rose-950/60 dark:text-rose-300 dark:hover:bg-rose-900/60"
                   >
                     <Signature className="h-3.5 w-3.5" />
                     Sign PDF
                   </button>
                   <button
                     onClick={() => insertImgInputRef.current?.click()}
-                    className="flex items-center gap-1.5 rounded-xl bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-100 dark:bg-indigo-950/60 dark:text-indigo-300"
+                    className="flex items-center gap-1.5 rounded-xl bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-100 dark:bg-indigo-950/60 dark:text-indigo-300 dark:hover:bg-indigo-900/60"
                   >
                     <ImagePlus className="h-3.5 w-3.5" />
                     Insert Image
@@ -1099,12 +1221,20 @@ export const PdfSuite: React.FC<PdfSuiteProps> = ({
                     />
                   )}
                   <button
-                    onClick={() => setAnnotations((prev) => prev.slice(0, -1))}
+                    onClick={undoLastAnnotation}
                     disabled={!annotations.length}
-                    className="rounded-xl border border-slate-200 p-1.5 text-slate-600 hover:bg-slate-100 disabled:opacity-40 dark:border-slate-700 dark:text-slate-300"
-                    title="Undo last annotation"
+                    className="rounded-xl border border-slate-200 p-1.5 text-slate-600 hover:bg-slate-100 disabled:opacity-40 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                    title="Undo (Ctrl+Z)"
                   >
                     <Undo2 className="h-4 w-4" />
+                  </button>
+                  <button
+                    onClick={redoLastAnnotation}
+                    disabled={!redoStack.length}
+                    className="rounded-xl border border-slate-200 p-1.5 text-slate-600 hover:bg-slate-100 disabled:opacity-40 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                    title="Redo (Ctrl+Y)"
+                  >
+                    <Redo2 className="h-4 w-4" />
                   </button>
                   <button
                     onClick={() => {
@@ -1112,8 +1242,9 @@ export const PdfSuite: React.FC<PdfSuiteProps> = ({
                       setEditBuffer(null)
                       setRenderedPage(null)
                       setAnnotations([])
+                      setRedoStack([])
                     }}
-                    className="rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300"
+                    className="rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
                   >
                     New PDF
                   </button>
@@ -1127,16 +1258,27 @@ export const PdfSuite: React.FC<PdfSuiteProps> = ({
                 </div>
               </div>
 
-              {/* Page Navigation */}
-              <div className="flex items-center justify-between rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs dark:border-slate-800 dark:bg-slate-900">
-                <span className="truncate font-semibold text-slate-700 dark:text-slate-200">
-                  {editFile.name}
-                </span>
+              {/* Page Navigation + Output Filename */}
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs dark:border-slate-800 dark:bg-slate-900">
+                <div className="flex items-center gap-2">
+                  <span className="text-[11px] font-semibold text-slate-400">Output:</span>
+                  <input
+                    value={editOutputName}
+                    onChange={(e) => setEditOutputName(e.target.value)}
+                    className="w-48 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-xs font-semibold text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                  />
+                  <span className="text-[11px] text-slate-400">.pdf</span>
+                </div>
+                {annotations.some((a) => a.type === 'whiteout') && (
+                  <span className="rounded-full bg-amber-50 px-2.5 py-0.5 text-[11px] font-semibold text-amber-700 dark:bg-amber-950/60 dark:text-amber-300">
+                    Redacted pages will be flattened to pixels on export (text permanently erased)
+                  </span>
+                )}
                 <div className="flex items-center gap-2">
                   <button
                     disabled={editCurrentPage <= 1}
                     onClick={() => setEditCurrentPage((p) => Math.max(1, p - 1))}
-                    className="rounded-lg border border-slate-200 p-1 hover:bg-slate-100 disabled:opacity-40 dark:border-slate-700"
+                    className="rounded-lg border border-slate-200 p-1 hover:bg-slate-100 disabled:opacity-40 dark:border-slate-700 dark:hover:bg-slate-800"
                   >
                     <ArrowLeft className="h-3.5 w-3.5" />
                   </button>
@@ -1146,7 +1288,7 @@ export const PdfSuite: React.FC<PdfSuiteProps> = ({
                   <button
                     disabled={editCurrentPage >= editPageCount}
                     onClick={() => setEditCurrentPage((p) => Math.min(editPageCount, p + 1))}
-                    className="rounded-lg border border-slate-200 p-1 hover:bg-slate-100 disabled:opacity-40 dark:border-slate-700"
+                    className="rounded-lg border border-slate-200 p-1 hover:bg-slate-100 disabled:opacity-40 dark:border-slate-700 dark:hover:bg-slate-800"
                   >
                     <ArrowRight className="h-3.5 w-3.5" />
                   </button>
@@ -1158,12 +1300,12 @@ export const PdfSuite: React.FC<PdfSuiteProps> = ({
                 {renderedPage && (
                   <div
                     ref={pageContainerRef}
-                    onMouseDown={handleCanvasMouseDown}
-                    onMouseMove={handleCanvasMouseMove}
-                    onMouseUp={handleCanvasMouseUp}
-                    onMouseLeave={handleCanvasMouseUp}
+                    onPointerDown={handleCanvasPointerDown}
+                    onPointerMove={handleCanvasPointerMove}
+                    onPointerUp={handleCanvasPointerUp}
+                    onPointerCancel={handleCanvasPointerUp}
                     className={`relative select-none shadow-2xl ${
-                      editMode === 'select' ? 'cursor-default' : 'cursor-crosshair'
+                      editMode === 'select' ? 'cursor-default' : 'cursor-crosshair touch-none'
                     }`}
                     style={{ width: Math.min(820, renderedPage.width), maxWidth: '100%' }}
                   >
@@ -1224,7 +1366,7 @@ export const PdfSuite: React.FC<PdfSuiteProps> = ({
                       const isSel = ann.id === selectedAnnId
                       const isEditing = ann.id === editingTextId
 
-                      const startDrag = (e: React.MouseEvent) => {
+                      const startDrag = (e: React.PointerEvent) => {
                         e.stopPropagation()
                         if (isEditing) return
                         setSelectedAnnId(ann.id)
@@ -1233,7 +1375,7 @@ export const PdfSuite: React.FC<PdfSuiteProps> = ({
                       }
 
                       const startResize = (
-                        e: React.MouseEvent,
+                        e: React.PointerEvent,
                         handle: 'nw' | 'ne' | 'sw' | 'se' | 'n' | 's' | 'e' | 'w',
                       ) => {
                         e.stopPropagation()
@@ -1256,7 +1398,7 @@ export const PdfSuite: React.FC<PdfSuiteProps> = ({
                         return (
                           <div
                             key={ann.id}
-                            onMouseDown={startDrag}
+                            onPointerDown={startDrag}
                             onDoubleClick={(e) => {
                               e.stopPropagation()
                               setSelectedAnnId(ann.id)
@@ -1266,12 +1408,12 @@ export const PdfSuite: React.FC<PdfSuiteProps> = ({
                               left: `${ann.x * 100}%`,
                               top: `${ann.y * 100}%`,
                             }}
-                            className="absolute"
+                            className="absolute touch-none"
                           >
                             {/* Floating contextual toolbar right above text box */}
                             {isSel && (
                               <div
-                                onMouseDown={(e) => e.stopPropagation()}
+                                onPointerDown={(e) => e.stopPropagation()}
                                 className="absolute -top-11 left-0 z-30 flex items-center gap-1 whitespace-nowrap rounded-full border border-slate-200 bg-white/95 px-2 py-1 text-xs shadow-lg backdrop-blur-md dark:border-slate-700 dark:bg-slate-900/95"
                               >
                                 <button
@@ -1423,21 +1565,21 @@ export const PdfSuite: React.FC<PdfSuiteProps> = ({
                       return (
                         <div
                           key={ann.id}
-                          onMouseDown={startDrag}
+                          onPointerDown={startDrag}
                           style={{
                             left: `${ann.x * 100}%`,
                             top: `${ann.y * 100}%`,
                             width: `${ann.width * 100}%`,
                             height: `${ann.height * 100}%`,
                           }}
-                          className={`absolute cursor-move ${
+                          className={`absolute cursor-move touch-none ${
                             isSel ? 'ring-2 ring-indigo-500' : 'hover:ring-1 hover:ring-indigo-400'
                           }`}
                         >
                           {/* Floating contextual toolbar above image/box */}
                           {isSel && (
                             <div
-                              onMouseDown={(e) => e.stopPropagation()}
+                              onPointerDown={(e) => e.stopPropagation()}
                               className="absolute -top-10 left-0 z-30 flex items-center gap-1 whitespace-nowrap rounded-full border border-slate-200 bg-white/95 px-2 py-1 text-xs shadow-lg backdrop-blur-md dark:border-slate-700 dark:bg-slate-900/95"
                             >
                               {ann.type !== 'image' && ann.type !== 'whiteout' && (
@@ -1505,8 +1647,8 @@ export const PdfSuite: React.FC<PdfSuiteProps> = ({
                               ).map((handle) => (
                                 <span
                                   key={handle.h}
-                                  onMouseDown={(e) => startResize(e, handle.h)}
-                                  className={`absolute z-20 h-3 w-3 rounded-full border-2 border-indigo-600 bg-white shadow-sm ${handle.cls}`}
+                                  onPointerDown={(e) => startResize(e, handle.h)}
+                                  className={`absolute z-20 h-3.5 w-3.5 rounded-full border-2 border-indigo-600 bg-white shadow-sm touch-none ${handle.cls}`}
                                 />
                               ))}
                             </>
@@ -1548,7 +1690,7 @@ export const PdfSuite: React.FC<PdfSuiteProps> = ({
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     onClick={() => setMergeList([])}
-                    className="rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300"
+                    className="rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
                   >
                     Clear All
                   </button>
@@ -1561,7 +1703,7 @@ export const PdfSuite: React.FC<PdfSuiteProps> = ({
                   </button>
                   <button
                     onClick={() => void previewMergedIn('edit')}
-                    className="flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-100 dark:border-rose-900 dark:bg-rose-950/60 dark:text-rose-300"
+                    className="flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-100 dark:border-rose-900 dark:bg-rose-950/60 dark:text-rose-300 dark:hover:bg-rose-900/60"
                   >
                     <FileEdit className="h-3.5 w-3.5" />
                     Merge & Edit
@@ -1676,13 +1818,13 @@ export const PdfSuite: React.FC<PdfSuiteProps> = ({
                       setOrgBuffer(null)
                       setOrgPages([])
                     }}
-                    className="rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold hover:bg-slate-100 dark:border-slate-700"
+                    className="rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
                   >
                     Open Another
                   </button>
                   <button
                     onClick={exportSplitZip}
-                    className="rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold hover:bg-slate-100 dark:border-slate-700"
+                    className="rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
                   >
                     Split Every Page (ZIP)
                   </button>
@@ -1887,7 +2029,7 @@ export const PdfSuite: React.FC<PdfSuiteProps> = ({
                         </button>
                         <button
                           onClick={() => setImgItems((prev) => prev.filter((x) => x.id !== item.id))}
-                          className="rounded p-1 text-rose-500 hover:bg-rose-50"
+                          className="rounded p-1 text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/50"
                         >
                           <Trash2 className="h-3 w-3" />
                         </button>
@@ -2085,7 +2227,7 @@ export const PdfSuite: React.FC<PdfSuiteProps> = ({
                 {imgItems.length > 0 && (
                   <button
                     onClick={() => setImgItems([])}
-                    className="flex items-center justify-center gap-1 rounded-xl border border-slate-200 px-3 py-3 text-xs font-semibold text-slate-600 hover:bg-rose-50 hover:text-rose-600 dark:border-slate-700 dark:text-slate-300"
+                    className="flex items-center justify-center gap-1 rounded-xl border border-slate-200 px-3 py-3 text-xs font-semibold text-slate-600 hover:bg-rose-50 hover:text-rose-600 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-rose-950/50 dark:hover:text-rose-400"
                   >
                     <X className="h-3.5 w-3.5" /> Clear
                   </button>
@@ -2173,7 +2315,7 @@ export const PdfSuite: React.FC<PdfSuiteProps> = ({
                 </button>
                 <button
                   onClick={() => void runExtractEmbeddedImages()}
-                  className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-100 dark:border-rose-900 dark:bg-rose-950/60 dark:text-rose-300"
+                  className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-100 dark:border-rose-900 dark:bg-rose-950/60 dark:text-rose-300 dark:hover:bg-rose-900/60"
                 >
                   Extract Embedded Photos
                 </button>
@@ -2201,7 +2343,7 @@ export const PdfSuite: React.FC<PdfSuiteProps> = ({
                     setEmbeddedImgs([])
                     setEmbeddedZip(null)
                   }}
-                  className="flex items-center gap-1 rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-600 hover:bg-rose-50 hover:text-rose-600 dark:border-slate-700 dark:text-slate-300"
+                  className="flex items-center gap-1 rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-600 hover:bg-rose-50 hover:text-rose-600 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-rose-950/50 dark:hover:text-rose-400"
                 >
                   <X className="h-3.5 w-3.5" /> Clear
                 </button>
@@ -2293,7 +2435,7 @@ export const PdfSuite: React.FC<PdfSuiteProps> = ({
                 </span>
                 <button
                   onClick={() => setUtilFile(null)}
-                  className="flex items-center gap-1 rounded-xl border border-slate-200 px-3 py-1 font-semibold text-slate-600 hover:bg-rose-50 hover:text-rose-600 dark:border-slate-700 dark:text-slate-300"
+                  className="flex items-center gap-1 rounded-xl border border-slate-200 px-3 py-1 font-semibold text-slate-600 hover:bg-rose-50 hover:text-rose-600 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-rose-950/50 dark:hover:text-rose-400"
                 >
                   <X className="h-3.5 w-3.5" /> Clear PDF
                 </button>
@@ -2389,8 +2531,26 @@ export const PdfSuite: React.FC<PdfSuiteProps> = ({
               <div className="rounded-2xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
                 <h3 className="font-display text-base font-bold">Compress PDF Size</h3>
                 <p className="mt-1 text-xs text-slate-500">
-                  Re-encodes heavy scanned or image-rich PDFs into compact, shareable files.
+                  Rasterizes pages into JPEG images to shrink heavy scanned PDFs. Note: text will no longer be selectable, and already-compact PDFs may grow larger.
                 </p>
+                {compressStats && (
+                  <div className="mt-3 flex items-center justify-between rounded-xl border border-indigo-200 bg-indigo-50/70 px-3 py-2 text-xs font-semibold text-indigo-800 dark:border-indigo-900 dark:bg-indigo-950/40 dark:text-indigo-200">
+                    <span>
+                      {formatBytes(compressStats.orig)} -&gt; {formatBytes(compressStats.next)}
+                    </span>
+                    <span
+                      className={
+                        compressStats.next <= compressStats.orig
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : 'text-amber-600 dark:text-amber-400'
+                      }
+                    >
+                      {compressStats.next <= compressStats.orig
+                        ? `-${Math.round((1 - compressStats.next / compressStats.orig) * 100)}% saved`
+                        : `+${Math.round((compressStats.next / compressStats.orig - 1) * 100)}% larger`}
+                    </span>
+                  </div>
+                )}
                 <div className="mt-4 space-y-4 text-xs">
                   <div>
                     <label className="mb-1 flex justify-between font-semibold">

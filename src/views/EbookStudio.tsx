@@ -242,7 +242,7 @@ export const EbookStudio: React.FC<EbookStudioProps> = ({
                 <div className="flex flex-wrap items-center gap-1.5 text-xs">
                   <button
                     onClick={() => setEpub(null)}
-                    className="rounded-xl border border-slate-200 px-3 py-1.5 font-semibold hover:bg-slate-100 dark:border-slate-700"
+                    className="rounded-xl border border-slate-200 px-3 py-1.5 font-semibold hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
                   >
                     Open Another
                   </button>
@@ -250,7 +250,7 @@ export const EbookStudio: React.FC<EbookStudioProps> = ({
                     onClick={() =>
                       onNavigate('word-studio', { html: combinedHtml, fileName: `${epub.title}.docx` })
                     }
-                    className="flex items-center gap-1 rounded-xl bg-blue-50 px-3 py-1.5 font-semibold text-blue-700 hover:bg-blue-100 dark:bg-blue-950/60 dark:text-blue-300"
+                    className="flex items-center gap-1 rounded-xl bg-blue-50 px-3 py-1.5 font-semibold text-blue-700 hover:bg-blue-100 dark:bg-blue-950/60 dark:text-blue-300 dark:hover:bg-blue-900/60"
                   >
                     <FileText className="h-3.5 w-3.5" /> Word Studio
                   </button>
@@ -261,7 +261,7 @@ export const EbookStudio: React.FC<EbookStudioProps> = ({
                         fileName: `${epub.title}.md`,
                       })
                     }
-                    className="flex items-center gap-1 rounded-xl bg-violet-50 px-3 py-1.5 font-semibold text-violet-700 hover:bg-violet-100 dark:bg-violet-950/60 dark:text-violet-300"
+                    className="flex items-center gap-1 rounded-xl bg-violet-50 px-3 py-1.5 font-semibold text-violet-700 hover:bg-violet-100 dark:bg-violet-950/60 dark:text-violet-300 dark:hover:bg-violet-900/60"
                   >
                     <FileCode2 className="h-3.5 w-3.5" /> Markdown
                   </button>
@@ -336,7 +336,7 @@ export const EbookStudio: React.FC<EbookStudioProps> = ({
                       <button
                         disabled={chapterIdx <= 0}
                         onClick={() => setChapterIdx((i) => Math.max(0, i - 1))}
-                        className="rounded-lg border border-slate-200 p-1.5 hover:bg-slate-100 disabled:opacity-35 dark:border-slate-700"
+                        className="rounded-lg border border-slate-200 p-1.5 hover:bg-slate-100 disabled:opacity-35 dark:border-slate-700 dark:hover:bg-slate-800"
                       >
                         <ArrowLeft className="h-3.5 w-3.5" />
                       </button>
@@ -346,7 +346,7 @@ export const EbookStudio: React.FC<EbookStudioProps> = ({
                       <button
                         disabled={chapterIdx >= epub.chapters.length - 1}
                         onClick={() => setChapterIdx((i) => Math.min(epub.chapters.length - 1, i + 1))}
-                        className="rounded-lg border border-slate-200 p-1.5 hover:bg-slate-100 disabled:opacity-35 dark:border-slate-700"
+                        className="rounded-lg border border-slate-200 p-1.5 hover:bg-slate-100 disabled:opacity-35 dark:border-slate-700 dark:hover:bg-slate-800"
                       >
                         <ArrowRight className="h-3.5 w-3.5" />
                       </button>

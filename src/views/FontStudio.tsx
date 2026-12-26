@@ -184,7 +184,7 @@ export const FontStudio: React.FC<FontStudioProps> = ({
                   setFontInfo(null)
                 }}
                 title="Clear loaded font"
-                className="flex items-center gap-1 rounded-xl border border-slate-200 px-3 py-2 font-semibold text-slate-600 hover:bg-rose-50 hover:text-rose-600 dark:border-slate-700 dark:text-slate-300"
+                className="flex items-center gap-1 rounded-xl border border-slate-200 px-3 py-2 font-semibold text-slate-600 hover:bg-rose-50 hover:text-rose-600 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-rose-950/50 dark:hover:text-rose-400"
               >
                 <X className="h-3.5 w-3.5" /> Clear
               </button>
@@ -285,7 +285,7 @@ export const FontStudio: React.FC<FontStudioProps> = ({
                 <div
                   key={idx}
                   style={{ fontFamily: `'${fontInfo.previewFontFamily}', sans-serif` }}
-                  className="flex h-11 items-center justify-center rounded-lg border border-slate-100 bg-slate-50/70 text-lg hover:border-indigo-300 hover:bg-indigo-50 dark:border-slate-800 dark:bg-slate-950/50 dark:hover:border-indigo-700"
+                  className="flex h-11 items-center justify-center rounded-lg border border-slate-100 bg-slate-50/70 text-lg hover:border-indigo-300 hover:bg-indigo-50 dark:border-slate-800 dark:bg-slate-950/50 dark:hover:border-indigo-700 dark:hover:bg-indigo-950/50"
                 >
                   {ch}
                 </div>

@@ -9,6 +9,10 @@
     margin: 0;
   }
 
+  html.dark {
+    color-scheme: dark;
+  }
+
   .dark body,
   html.dark body {
     background-color: #090d16;

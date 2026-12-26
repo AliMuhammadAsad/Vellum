@@ -19,6 +19,8 @@ import { PdfPreviewModal } from '../components/PdfPreviewModal'
 import type { HandoffPayload, StudioToolId } from '../types/studio'
 import { escapeHtml, htmlToVectorPdfBytes, markdownToHtml } from '../utils/docEngine'
 import { downloadBlob, downloadText, readFileAsText, stripExtension } from '../utils/formatters'
+import { hasNonLatinPdfChars } from '../utils/pdfEngine'
+import { generateSampleXlsxFile } from '../utils/sampleGenerator'
 import {
   buildXlsxBlob,
   extractTableRowsFromPdf,
@@ -67,6 +69,8 @@ export const OfficeStudio: React.FC<OfficeStudioProps> = ({
   const [pdfPageNums, setPdfPageNums] = useState(true)
   const [includedCols, setIncludedCols] = useState<boolean[]>([])
   const [colWeights, setColWeights] = useState<number[]>([])
+  const [sheetOutputName, setSheetOutputName] = useState('')
+  const [editingCell, setEditingCell] = useState<{ r: number; c: number; value: string } | null>(null)
 
   // PDF to Excel state
   const [pdfFileName, setPdfFileName] = useState('')
@@ -92,8 +96,10 @@ export const OfficeStudio: React.FC<OfficeStudioProps> = ({
           parsed = [{ name: stripExtension(file.name), rows: parseCsvText(text) }]
         }
         setSheetFileName(file.name)
+        setSheetOutputName(stripExtension(file.name))
         setSheets(parsed)
         setActiveSheetIdx(0)
+        setEditingCell(null)
         const firstCols = Math.max(...(parsed[0]?.rows || [[]]).map((r) => r.length), 1)
         setIncludedCols(Array(firstCols).fill(true))
         setColWeights(Array(firstCols).fill(1))
@@ -161,6 +167,25 @@ export const OfficeStudio: React.FC<OfficeStudioProps> = ({
 
   const activeSheet = sheets[activeSheetIdx]
 
+  const commitCellEdit = () => {
+    if (!editingCell) return
+    const { r, c, value } = editingCell
+    setSheets((prev) =>
+      prev.map((sheet, idx) => {
+        if (idx !== activeSheetIdx) return sheet
+        const nextRows = sheet.rows.map((row, rIdx) => {
+          if (rIdx !== r) return row
+          const copy = [...row]
+          while (copy.length <= c) copy.push('')
+          copy[c] = value
+          return copy
+        })
+        return { ...sheet, rows: nextRows }
+      }),
+    )
+    setEditingCell(null)
+  }
+
   const exportSheetAs = async (
     rows: string[][],
     baseName: string,
@@ -168,7 +193,8 @@ export const OfficeStudio: React.FC<OfficeStudioProps> = ({
   ) => {
     setBusy(true)
     try {
-      const base = stripExtension(baseName || 'spreadsheet')
+      const base =
+        (mode === 'sheets' && sheetOutputName.trim()) || stripExtension(baseName || 'spreadsheet')
       if (target === 'xlsx') {
         const blob = await buildXlsxBlob(
           mode === 'sheets' && sheets.length ? sheets : [{ name: base.slice(0, 31), rows }],
@@ -184,6 +210,13 @@ export const OfficeStudio: React.FC<OfficeStudioProps> = ({
         const html = `<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtml(base)}</title><style>body{font-family:system-ui,sans-serif;padding:24px}table{border-collapse:collapse;width:100%}th,td{border:1px solid #cbd5e1;padding:8px;text-align:left}th{background:#f1f5f9}</style></head><body>${rowsToHtmlTable(rows, base)}</body></html>`
         downloadText(html, `${base}.html`, 'text/html;charset=utf-8')
       } else if (target === 'pdf') {
+        if (rows.some((r) => r.some((cell) => hasNonLatinPdfChars(cell)))) {
+          notify(
+            'info',
+            'Non-Latin characters detected',
+            'Standard PDF fonts only support Latin scripts and €. Non-Latin cells may appear blank.',
+          )
+        }
         const bytes = await rowsToPdfBytes(rows, {
           title: base,
           pageSize: pdfPageSize,
@@ -326,10 +359,29 @@ export const OfficeStudio: React.FC<OfficeStudioProps> = ({
             title={
               sheetFileName
                 ? `Loaded: ${sheetFileName}`
-                : 'Drop an Excel (.xlsx) or CSV / TSV file to view & convert'
+                : 'Drop an Excel (.xlsx) or CSV / TSV file to view, edit & convert'
             }
-            subtitle="Convert spreadsheets to PDF, Excel (.xlsx), CSV, JSON, Markdown Table, or HTML Table locally."
+            subtitle="Double-click any cell to edit inline. Export to formatted PDF tables, Excel, CSV, JSON, Markdown, or HTML."
           />
+
+          {!activeSheet && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-white px-4 py-3 text-xs dark:border-slate-800 dark:bg-slate-900">
+              <div className="flex flex-wrap items-center gap-3 text-slate-600 dark:text-slate-300">
+                <span className="font-semibold text-emerald-600 dark:text-emerald-400">✓ Inline cell editing</span>
+                <span>• Custom PDF table layout &amp; live preview</span>
+                <span>• Multi-sheet .xlsx support</span>
+              </div>
+              <button
+                onClick={async () => {
+                  const sample = await generateSampleXlsxFile()
+                  void openSheetFile(sample)
+                }}
+                className="rounded-xl bg-indigo-50 px-3 py-1.5 font-semibold text-indigo-700 hover:bg-indigo-100 dark:bg-indigo-950/60 dark:text-indigo-300 dark:hover:bg-indigo-900/60"
+              >
+                Try with Sample Excel
+              </button>
+            </div>
+          )}
 
           {activeSheet && (
             <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900">
@@ -356,19 +408,26 @@ export const OfficeStudio: React.FC<OfficeStudioProps> = ({
                 </div>
 
                 <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                  <input
+                    value={sheetOutputName}
+                    onChange={(e) => setSheetOutputName(e.target.value)}
+                    placeholder="Output filename"
+                    title="Custom output filename"
+                    className="w-36 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                  />
                   <button
                     onClick={() => setShowPdfOpts((s) => !s)}
                     className={`flex items-center gap-1.5 rounded-xl border px-3 py-1.5 font-semibold transition ${
                       showPdfOpts
                         ? 'border-rose-400 bg-rose-50 text-rose-700 dark:border-rose-800 dark:bg-rose-950/60 dark:text-rose-300'
-                        : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200'
+                        : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700'
                     }`}
                   >
                     <SlidersHorizontal className="h-3.5 w-3.5" /> PDF Layout
                   </button>
                   <button
                     onClick={() => void previewSheetPdf(activeSheet.rows, sheetFileName)}
-                    className="flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3 py-1.5 font-semibold text-rose-700 hover:bg-rose-100 dark:border-rose-900 dark:bg-rose-950/50 dark:text-rose-300"
+                    className="flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3 py-1.5 font-semibold text-rose-700 hover:bg-rose-100 dark:border-rose-900 dark:bg-rose-950/50 dark:text-rose-300 dark:hover:bg-rose-900/60"
                   >
                     <Eye className="h-3.5 w-3.5" /> Preview PDF
                   </button>
@@ -582,37 +641,87 @@ export const OfficeStudio: React.FC<OfficeStudioProps> = ({
                 <table className="w-full border-collapse text-left text-xs">
                   <thead className="sticky top-0 bg-slate-100 dark:bg-slate-800">
                     <tr>
-                      {(activeSheet.rows[0] || []).map((cell, i) => (
-                        <th
-                          key={i}
-                          className="border-b border-r border-slate-200 px-3 py-2 font-bold dark:border-slate-700"
-                        >
-                          {cell || `Col ${i + 1}`}
-                        </th>
-                      ))}
+                      {(activeSheet.rows[0] || []).map((cell, i) => {
+                        const isEd = editingCell?.r === 0 && editingCell?.c === i
+                        return (
+                          <th
+                            key={i}
+                            onDoubleClick={() => setEditingCell({ r: 0, c: i, value: cell ?? '' })}
+                            title="Double-click to edit header"
+                            className="cursor-text border-b border-r border-slate-200 px-3 py-2 font-bold dark:border-slate-700"
+                          >
+                            {isEd ? (
+                              <input
+                                autoFocus
+                                value={editingCell.value}
+                                onChange={(e) =>
+                                  setEditingCell((prev) => (prev ? { ...prev, value: e.target.value } : null))
+                                }
+                                onBlur={commitCellEdit}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') commitCellEdit()
+                                  if (e.key === 'Escape') setEditingCell(null)
+                                }}
+                                className="w-full min-w-[70px] rounded bg-white px-1.5 py-0.5 text-xs font-bold text-slate-900 outline-none ring-2 ring-indigo-500 dark:bg-slate-900 dark:text-white"
+                              />
+                            ) : (
+                              cell || `Col ${i + 1}`
+                            )}
+                          </th>
+                        )
+                      })}
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                    {activeSheet.rows.slice(1, 200).map((row, rIdx) => (
-                      <tr key={rIdx} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
-                        {(activeSheet.rows[0] || row).map((_, cIdx) => (
-                          <td
-                            key={cIdx}
-                            className="border-r border-slate-100 px-3 py-1.5 dark:border-slate-800"
-                          >
-                            {row[cIdx] ?? ''}
-                          </td>
-                        ))}
-                      </tr>
-                    ))}
+                    {activeSheet.rows.slice(1, 200).map((row, rIdx) => {
+                      const actualRowIdx = rIdx + 1
+                      return (
+                        <tr key={rIdx} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                          {(activeSheet.rows[0] || row).map((_, cIdx) => {
+                            const isEd = editingCell?.r === actualRowIdx && editingCell?.c === cIdx
+                            return (
+                              <td
+                                key={cIdx}
+                                onDoubleClick={() =>
+                                  setEditingCell({ r: actualRowIdx, c: cIdx, value: row[cIdx] ?? '' })
+                                }
+                                title="Double-click to edit cell"
+                                className="cursor-text border-r border-slate-100 px-3 py-1.5 dark:border-slate-800"
+                              >
+                                {isEd ? (
+                                  <input
+                                    autoFocus
+                                    value={editingCell.value}
+                                    onChange={(e) =>
+                                      setEditingCell((prev) =>
+                                        prev ? { ...prev, value: e.target.value } : null,
+                                      )
+                                    }
+                                    onBlur={commitCellEdit}
+                                    onKeyDown={(e) => {
+                                      if (e.key === 'Enter') commitCellEdit()
+                                      if (e.key === 'Escape') setEditingCell(null)
+                                    }}
+                                    className="w-full min-w-[70px] rounded bg-white px-1.5 py-0.5 text-xs text-slate-900 outline-none ring-2 ring-indigo-500 dark:bg-slate-900 dark:text-white"
+                                  />
+                                ) : (
+                                  row[cIdx] ?? ''
+                                )}
+                              </td>
+                            )
+                          })}
+                        </tr>
+                      )
+                    })}
                   </tbody>
                 </table>
               </div>
-              {activeSheet.rows.length > 200 && (
-                <p className="mt-2 text-[11px] text-slate-500">
-                  Previewing first 200 of {activeSheet.rows.length} rows. All rows are included when exporting.
-                </p>
-              )}
+              <p className="mt-2 text-[11px] text-slate-500">
+                Tip: Double-click any cell or header to edit inline before exporting.
+                {activeSheet.rows.length > 200
+                  ? ` Previewing first 200 of ${activeSheet.rows.length} rows (all rows included on export).`
+                  : ''}
+              </p>
             </div>
           )}
         </div>
@@ -655,7 +764,7 @@ export const OfficeStudio: React.FC<OfficeStudioProps> = ({
                       setPdfFileName('')
                       setPdfRows([])
                     }}
-                    className="flex items-center gap-1 rounded-xl border border-slate-200 px-2.5 py-1.5 font-semibold text-slate-600 hover:bg-rose-50 hover:text-rose-600 dark:border-slate-700 dark:text-slate-300"
+                    className="flex items-center gap-1 rounded-xl border border-slate-200 px-2.5 py-1.5 font-semibold text-slate-600 hover:bg-rose-50 hover:text-rose-600 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-rose-950/50 dark:hover:text-rose-400"
                   >
                     <X className="h-3.5 w-3.5" /> Clear
                   </button>
@@ -717,7 +826,7 @@ export const OfficeStudio: React.FC<OfficeStudioProps> = ({
                         fileName: `${stripExtension(pptx.fileName)}.md`,
                       })
                     }
-                    className="flex items-center gap-1 rounded-xl bg-violet-50 px-3 py-2 font-semibold text-violet-700 hover:bg-violet-100 dark:bg-violet-950/60 dark:text-violet-300"
+                    className="flex items-center gap-1 rounded-xl bg-violet-50 px-3 py-2 font-semibold text-violet-700 hover:bg-violet-100 dark:bg-violet-950/60 dark:text-violet-300 dark:hover:bg-violet-900/60"
                   >
                     <FileText className="h-3.5 w-3.5" /> Open in Markdown
                   </button>
@@ -726,14 +835,14 @@ export const OfficeStudio: React.FC<OfficeStudioProps> = ({
                       onClick={() =>
                         downloadBlob(pptx.mediaZipBlob!, `${stripExtension(pptx.fileName)}_images.zip`)
                       }
-                      className="flex items-center gap-1 rounded-xl border border-slate-200 px-3 py-2 font-semibold hover:bg-slate-100 dark:border-slate-700"
+                      className="flex items-center gap-1 rounded-xl border border-slate-200 px-3 py-2 font-semibold hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
                     >
                       <Images className="h-3.5 w-3.5" /> Slide Images (ZIP)
                     </button>
                   )}
                   <button
                     onClick={() => void previewPptxPdf()}
-                    className="flex items-center gap-1 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 font-semibold text-rose-700 hover:bg-rose-100 dark:border-rose-900 dark:bg-rose-950/50 dark:text-rose-300"
+                    className="flex items-center gap-1 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 font-semibold text-rose-700 hover:bg-rose-100 dark:border-rose-900 dark:bg-rose-950/50 dark:text-rose-300 dark:hover:bg-rose-900/60"
                   >
                     <Eye className="h-3.5 w-3.5" /> Preview PDF
                   </button>
@@ -748,7 +857,7 @@ export const OfficeStudio: React.FC<OfficeStudioProps> = ({
                   ))}
                   <button
                     onClick={() => setPptx(null)}
-                    className="flex items-center gap-1 rounded-xl border border-slate-200 px-3 py-2 font-semibold text-slate-600 hover:bg-rose-50 hover:text-rose-600 dark:border-slate-700 dark:text-slate-300"
+                    className="flex items-center gap-1 rounded-xl border border-slate-200 px-3 py-2 font-semibold text-slate-600 hover:bg-rose-50 hover:text-rose-600 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-rose-950/50 dark:hover:text-rose-400"
                   >
                     <X className="h-3.5 w-3.5" /> Clear
                   </button>
