@@ -7,8 +7,10 @@ import JsBarcode from 'jsbarcode'
 import jsQR from 'jsqr'
 import { diffLines, diffWords } from 'diff'
 import {
+  Archive,
   ArrowLeftRight,
   Barcode,
+  BookOpen,
   Camera,
   CameraOff,
   Copy,
@@ -16,15 +18,22 @@ import {
   ExternalLink,
   FileCode2,
   FileDiff,
+  FileSpreadsheet,
   FileText,
   Loader2,
   QrCode,
   ScanLine,
   ScanText,
+  Type,
   Upload,
+  X,
 } from 'lucide-react'
 import { DropZone } from '../components/DropZone'
 import { SmoothColorPicker } from '../components/SmoothColorPicker'
+import { ArchiveStudio } from './ArchiveStudio'
+import { EbookStudio } from './EbookStudio'
+import { FontStudio } from './FontStudio'
+import { OfficeStudio } from './OfficeStudio'
 import type { HandoffPayload, StudioToolId } from '../types/studio'
 import { docxToHtml, escapeHtml, htmlToDocxBlob, htmlToMarkdown, pdfToMarkdown } from '../utils/docEngine'
 import {
@@ -48,9 +57,13 @@ interface UtilitiesStudioProps {
 }
 
 const UTIL_TABS: { id: StudioToolId; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
-  { id: 'ocr-studio', label: 'OCR Scanner', icon: ScanText },
+  { id: 'office-studio', label: 'Excel & PPTX', icon: FileSpreadsheet },
+  { id: 'archive-studio', label: 'Archives', icon: Archive },
+  { id: 'ebook-studio', label: 'Ebooks', icon: BookOpen },
+  { id: 'font-studio', label: 'Fonts', icon: Type },
+  { id: 'ocr-studio', label: 'OCR', icon: ScanText },
   { id: 'qr-studio', label: 'QR & Barcode', icon: QrCode },
-  { id: 'diff-studio', label: 'Diff Compare', icon: FileDiff },
+  { id: 'diff-studio', label: 'Diff', icon: FileDiff },
 ]
 
 const OCR_LANGS = [
@@ -368,7 +381,7 @@ export const UtilitiesStudio: React.FC<UtilitiesStudioProps> = ({
       const img = new Image()
       await new Promise<void>((res, rej) => {
         img.onload = () => res()
-        img.onerror = rej
+        img.onerror = () => rej(new Error('Failed to decode image'))
         img.src = url
       })
       const c = document.createElement('canvas')
@@ -434,7 +447,7 @@ export const UtilitiesStudio: React.FC<UtilitiesStudioProps> = ({
     <div className="mx-auto max-w-7xl px-4 pb-16 pt-6 sm:px-6">
       {/* Apple-style gliding sub-pills */}
       <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
-        <div className="inline-flex items-center gap-0.5 rounded-full border border-slate-200/90 bg-slate-100/85 p-1 shadow-inner dark:border-slate-800 dark:bg-slate-900/90">
+        <div className="inline-flex flex-wrap items-center gap-0.5 rounded-full border border-slate-200/90 bg-slate-100/85 p-1 shadow-inner dark:border-slate-800 dark:bg-slate-900/90">
           {UTIL_TABS.map((tab) => {
             const Icon = tab.icon
             const active = activeTool === tab.id
@@ -466,6 +479,42 @@ export const UtilitiesStudio: React.FC<UtilitiesStudioProps> = ({
         </div>
       </div>
 
+      {/* ==================== 0. OFFICE, ARCHIVE, EBOOK & FONT STUDIOS ==================== */}
+      {activeTool === 'office-studio' && (
+        <OfficeStudio
+          handoff={handoff}
+          onConsumeHandoff={onConsumeHandoff}
+          onNavigate={onNavigate}
+          notify={notify}
+        />
+      )}
+
+      {activeTool === 'archive-studio' && (
+        <ArchiveStudio
+          handoff={handoff}
+          onConsumeHandoff={onConsumeHandoff}
+          onNavigate={onNavigate}
+          notify={notify}
+        />
+      )}
+
+      {activeTool === 'ebook-studio' && (
+        <EbookStudio
+          handoff={handoff}
+          onConsumeHandoff={onConsumeHandoff}
+          onNavigate={onNavigate}
+          notify={notify}
+        />
+      )}
+
+      {activeTool === 'font-studio' && (
+        <FontStudio
+          handoff={handoff}
+          onConsumeHandoff={onConsumeHandoff}
+          notify={notify}
+        />
+      )}
+
       {/* ==================== 1. OCR SCANNER ==================== */}
       {activeTool === 'ocr-studio' && (
         <div className="space-y-5">
@@ -490,12 +539,24 @@ export const UtilitiesStudio: React.FC<UtilitiesStudioProps> = ({
                 ))}
               </select>
               {ocrFile && !ocrRunning && (
-                <button
-                  onClick={() => void runOcrOnFile(ocrFile, ocrLang)}
-                  className="rounded-xl bg-indigo-600 px-3.5 py-2 font-semibold text-white hover:bg-indigo-500"
-                >
-                  Re-Scan
-                </button>
+                <>
+                  <button
+                    onClick={() => void runOcrOnFile(ocrFile, ocrLang)}
+                    className="rounded-xl bg-indigo-600 px-3.5 py-2 font-semibold text-white hover:bg-indigo-500"
+                  >
+                    Re-Scan
+                  </button>
+                  <button
+                    onClick={() => {
+                      setOcrFile(null)
+                      setOcrText('')
+                      setOcrProgress(0)
+                    }}
+                    className="flex items-center gap-1 rounded-xl border border-slate-200 px-3 py-2 font-semibold text-slate-600 hover:bg-rose-50 hover:text-rose-600 dark:border-slate-700 dark:text-slate-300"
+                  >
+                    <X className="h-3.5 w-3.5" /> Clear
+                  </button>
+                </>
               )}
             </div>
           </div>
@@ -1008,6 +1069,17 @@ export const UtilitiesStudio: React.FC<UtilitiesStudioProps> = ({
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
+              <button
+                onClick={() => {
+                  setDiffNameA('Original')
+                  setDiffNameB('Modified')
+                  setDiffTextA('')
+                  setDiffTextB('')
+                }}
+                className="flex items-center gap-1 rounded-xl border border-slate-200 px-3 py-1.5 font-semibold text-slate-600 hover:bg-rose-50 hover:text-rose-600 dark:border-slate-700 dark:text-slate-300"
+              >
+                <X className="h-3.5 w-3.5" /> Clear Both
+              </button>
               <button
                 onClick={() => {
                   const tmpText = diffTextA

@@ -14,6 +14,10 @@ export type StudioToolId =
   | 'ocr-studio'
   | 'qr-studio'
   | 'diff-studio'
+  | 'archive-studio'
+  | 'ebook-studio'
+  | 'font-studio'
+  | 'office-studio'
 
 export type ToolCategory = 'pdf' | 'word' | 'markdown' | 'photo' | 'convert' | 'utilities'
 
@@ -132,12 +136,13 @@ export const TOOL_CATALOG: ToolDefinition[] = [
   },
   {
     id: 'photo-convert',
-    title: 'Batch Image Converter & Resizer',
+    title: 'Batch Image Converter (HEIC, SVG, TIFF, ICO)',
     shortTitle: 'Convert Photos',
-    description: 'Convert & resize multiple images between PNG, JPEG, WebP, BMP, and ICO with quality controls and ZIP download.',
+    description: 'Convert iPhone HEIC, SVG, TIFF, PNG, JPEG, WebP, AVIF, BMP, and multi-size Favicon .ico / App Icon Packs.',
     category: 'photo',
-    keywords: ['convert image', 'png to jpg', 'webp', 'batch', 'resize', 'compress image'],
-    accepts: ['image/*'],
+    keywords: ['convert image', 'heic to jpg', 'svg to png', 'tiff', 'bmp', 'avif', 'ico', 'favicon', 'png to jpg', 'webp', 'batch', 'resize'],
+    badge: 'HEIC + ICO',
+    accepts: ['image/*', '.heic', '.heif', '.tif', '.tiff', '.svg'],
   },
   {
     id: 'converter-hub',
@@ -175,5 +180,44 @@ export const TOOL_CATALOG: ToolDefinition[] = [
     category: 'utilities',
     keywords: ['diff', 'compare', 'changes', 'side by side', 'pdf compare', 'word compare'],
     accepts: ['.pdf', '.docx', '.md', '.txt'],
+  },
+  {
+    id: 'archive-studio',
+    title: 'Archive Extractor & Converter',
+    shortTitle: 'Archives',
+    description: 'Browse, preview, extract, create, and convert ZIP, TAR, TAR.GZ, TGZ, and GZ archives locally in your browser.',
+    category: 'utilities',
+    keywords: ['zip', 'unzip', 'tar', 'tar.gz', 'gzip', 'extract', 'archive', 'compress'],
+    badge: 'New',
+    accepts: ['.zip', '.tar', '.gz', '.tgz'],
+  },
+  {
+    id: 'ebook-studio',
+    title: 'Ebook Reader & EPUB Converter',
+    shortTitle: 'Ebook / EPUB',
+    description: 'Read EPUB ebooks with Light/Sepia/Dark themes, convert EPUB to PDF/Word/Markdown, or compile Markdown/Word into EPUB 3.0.',
+    category: 'utilities',
+    keywords: ['epub', 'ebook', 'epub to pdf', 'epub to word', 'markdown to epub', 'book reader'],
+    badge: 'New',
+    accepts: ['.epub', '.md', '.docx'],
+  },
+  {
+    id: 'font-studio',
+    title: 'Font Converter & Previewer',
+    shortTitle: 'Fonts',
+    description: 'Convert TTF, OTF, WOFF, and SVG fonts locally with live typography testing, glyph inspector, and @font-face CSS.',
+    category: 'utilities',
+    keywords: ['font', 'ttf', 'otf', 'woff', 'font converter', 'glyph', 'typography', 'font-face'],
+    accepts: ['.ttf', '.otf', '.woff'],
+  },
+  {
+    id: 'office-studio',
+    title: 'Excel, CSV & PowerPoint Studio',
+    shortTitle: 'Excel & PPTX',
+    description: 'Convert Excel (.xlsx) & CSV to PDF/JSON/Markdown, extract PDF tables to Excel, and convert PowerPoint (.pptx) to PDF/Markdown/Images.',
+    category: 'convert',
+    keywords: ['excel', 'xlsx', 'csv', 'pdf to excel', 'excel to pdf', 'powerpoint', 'pptx', 'pptx to pdf', 'spreadsheet'],
+    badge: 'New',
+    accepts: ['.xlsx', '.csv', '.tsv', '.pptx', '.pdf'],
   },
 ]

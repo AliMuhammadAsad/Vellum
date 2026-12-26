@@ -37,14 +37,21 @@ import {
   uid,
 } from '../utils/formatters'
 import {
+  ACCEPTED_IMAGE_EXTENSIONS,
   aiRemoveBackground,
   BACKGROUND_SWATCHES,
   convertImageFile,
+  decodeAnyImageToCanvas,
+  encodeCanvasToFormatBlob,
+  generateFaviconPackZip,
   generatePassportPrintSheet,
   generatePassportSheetPdfBytes,
+  getExtensionForImageFormat,
+  isSupportedImageFile,
   loadImageElement,
   PASSPORT_PRESETS,
   smartFloodFillRemoveBg,
+  type ImageOutputFormat,
 } from '../utils/imageEngine'
 
 interface PhotoStudioProps {
@@ -102,7 +109,7 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
   const [sepia, setSepia] = useState(0)
 
   // Export format
-  const [exportFormat, setExportFormat] = useState<'image/png' | 'image/jpeg' | 'image/webp'>('image/png')
+  const [exportFormat, setExportFormat] = useState<ImageOutputFormat>('image/png')
   const [exportQuality, setExportQuality] = useState(0.94)
   const [cornerRadiusPct, setCornerRadiusPct] = useState(0)
   const [comparingOriginal, setComparingOriginal] = useState(false)
@@ -134,29 +141,20 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
       converted?: { blob: Blob; width: number; height: number; previewUrl: string }
     }[]
   >([])
-  const [batchFormat, setBatchFormat] = useState<'image/webp' | 'image/jpeg' | 'image/png'>('image/webp')
+  const [batchFormat, setBatchFormat] = useState<ImageOutputFormat>('image/webp')
   const [batchQuality, setBatchQuality] = useState(0.88)
+  const [batchSvgScale, setBatchSvgScale] = useState(2)
   const [batchMaxW, setBatchMaxW] = useState<string>('')
   const [batchMaxH, setBatchMaxH] = useState<string>('')
   const [batchBusy, setBatchBusy] = useState(false)
 
-  // Load photo into canvases
+  // Load ANY image (HEIC, TIFF, SVG, PNG, JPG, WebP, BMP, AVIF, GIF) into canvases
   const loadPhoto = useCallback(
     async (file: File) => {
       try {
-        const dataUrl = await readFileAsDataUrl(file)
-        const img = await loadImageElement(dataUrl)
-
-        // Cap huge mobile photos at 2400px for snappy real-time canvas editing
-        const maxDim = 2400
-        const scale = Math.min(1, maxDim / Math.max(img.naturalWidth, img.naturalHeight))
-        const w = Math.round(img.naturalWidth * scale)
-        const h = Math.round(img.naturalHeight * scale)
-
-        const orig = document.createElement('canvas')
-        orig.width = w
-        orig.height = h
-        orig.getContext('2d')!.drawImage(img, 0, 0, w, h)
+        const orig = await decodeAnyImageToCanvas(file, { svgScale: 2, maxDimension: 2400 })
+        const w = orig.width
+        const h = orig.height
 
         const work = document.createElement('canvas')
         work.width = w
@@ -393,22 +391,24 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
 
   // Estimate final output file size (debounced) for passport portal KB limits
   useEffect(() => {
+    let cancelled = false
     const timer = setTimeout(() => {
       if (!workingCanvas) {
-        setEstimatedBytes(null)
+        if (!cancelled) setEstimatedBytes(null)
         return
       }
       const c = document.createElement('canvas')
       renderCompositeToCanvas(c, false, false)
-      c.toBlob(
-        (blob) => {
-          if (blob) setEstimatedBytes(blob.size)
-        },
-        exportFormat,
-        exportQuality,
-      )
+      void encodeCanvasToFormatBlob(c, exportFormat, exportQuality)
+        .then((blob) => {
+          if (!cancelled) setEstimatedBytes(blob.size)
+        })
+        .catch(() => {})
     }, 220)
-    return () => clearTimeout(timer)
+    return () => {
+      cancelled = true
+      clearTimeout(timer)
+    }
   }, [renderCompositeToCanvas, workingCanvas, exportFormat, exportQuality, maskRevision])
 
   // Apply passport preset
@@ -553,20 +553,31 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
   }
 
   // Download Single Edited Photo
-  const downloadEditedPhoto = () => {
+  const downloadEditedPhoto = async () => {
     if (!workingCanvas || !photoFile) return
-    const out = document.createElement('canvas')
-    renderCompositeToCanvas(out, false)
-    const ext = exportFormat === 'image/png' ? 'png' : exportFormat === 'image/webp' ? 'webp' : 'jpg'
-    out.toBlob(
-      (blob) => {
-        if (!blob) return
-        downloadBlob(blob, `${stripExtension(photoFile.name)}_vellum.${ext}`)
-        notify('success', 'Photo downloaded', `${out.width} × ${out.height} px (${formatBytes(blob.size)})`)
-      },
-      exportFormat,
-      exportQuality,
-    )
+    try {
+      const out = document.createElement('canvas')
+      renderCompositeToCanvas(out, false)
+      const ext = getExtensionForImageFormat(exportFormat)
+      const blob = await encodeCanvasToFormatBlob(out, exportFormat, exportQuality)
+      downloadBlob(blob, `${stripExtension(photoFile.name)}_vellum.${ext}`)
+      notify('success', 'Photo downloaded', `${out.width} × ${out.height} px (${formatBytes(blob.size)})`)
+    } catch (e) {
+      notify('error', 'Download failed', String(e))
+    }
+  }
+
+  const downloadFaviconPack = async () => {
+    if (!workingCanvas || !photoFile) return
+    try {
+      const out = document.createElement('canvas')
+      renderCompositeToCanvas(out, false)
+      const zip = await generateFaviconPackZip(out)
+      downloadBlob(zip, `${stripExtension(photoFile.name)}_favicon_pack.zip`)
+      notify('success', 'Favicon & App Icon Pack downloaded', 'Includes favicon.ico + 16/32/48/180/192/512 PNGs.')
+    } catch (e) {
+      notify('error', 'Icon pack failed', String(e))
+    }
   }
 
   // Download Printable Passport Sheet (JPG or exact-scale PDF)
@@ -590,7 +601,7 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
     if (format === 'pdf') {
       const pdfBytes = await generatePassportSheetPdfBytes(sheet, sheetWidthMm, sheetHeightMm)
       downloadBlob(
-        new Blob([pdfBytes.buffer as ArrayBuffer], { type: 'application/pdf' }),
+        new Blob([pdfBytes.slice()], { type: 'application/pdf' }),
         `${stripExtension(photoFile.name)}_passport_${sheetSize}_${sheetDpi}dpi.pdf`,
       )
       notify('success', `Printable ${sheetSize} PDF downloaded`, `${placed} photo(s) at ${sheetDpi} DPI (exact print scale).`)
@@ -599,7 +610,14 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
 
     sheet.toBlob(
       (blob) => {
-        if (!blob) return
+        if (!blob) {
+          notify(
+            'error',
+            'Could not encode printable sheet',
+            'The selected DPI may exceed browser canvas memory limits. Try 300 DPI or a smaller sheet.',
+          )
+          return
+        }
         downloadBlob(blob, `${stripExtension(photoFile.name)}_passport_${sheetSize}_${sheetDpi}dpi.jpg`)
         notify('success', `Printable ${sheetSize} JPG downloaded`, `${placed} photo(s) at ${sheetDpi} DPI.`)
       },
@@ -609,17 +627,34 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
   }
 
   // ---------------- BATCH CONVERTER HANDLERS ----------------
-  const addBatchFiles = useCallback(async (files: File[]) => {
-    const imgs = files.filter((f) => f.type.startsWith('image/'))
-    const items = await Promise.all(
-      imgs.map(async (file) => ({
-        id: uid('b'),
-        file,
-        previewUrl: await readFileAsDataUrl(file),
-      })),
-    )
-    setBatchFiles((prev) => [...prev, ...items])
-  }, [])
+  const addBatchFiles = useCallback(
+    async (files: File[]) => {
+      const imgs = files.filter(isSupportedImageFile)
+      if (!imgs.length) return
+      setBatchBusy(true)
+      try {
+        const items = await Promise.all(
+          imgs.map(async (file) => {
+            const lower = file.name.toLowerCase()
+            let previewUrl = ''
+            if (lower.endsWith('.heic') || lower.endsWith('.heif') || lower.endsWith('.tif') || lower.endsWith('.tiff')) {
+              const canvas = await decodeAnyImageToCanvas(file, { maxDimension: 600 })
+              previewUrl = canvas.toDataURL('image/jpeg', 0.8)
+            } else {
+              previewUrl = await readFileAsDataUrl(file)
+            }
+            return { id: uid('b'), file, previewUrl }
+          }),
+        )
+        setBatchFiles((prev) => [...prev, ...items])
+      } catch (e) {
+        notify('error', 'Failed to read some images', String(e))
+      } finally {
+        setBatchBusy(false)
+      }
+    },
+    [notify],
+  )
 
   useEffect(() => {
     if (!handoff) return
@@ -649,6 +684,7 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
             width: batchMaxW ? Number(batchMaxW) : undefined,
             height: batchMaxH ? Number(batchMaxH) : undefined,
             maintainAspect: true,
+            svgScale: batchSvgScale,
           })
           return { ...item, converted }
         }),
@@ -664,7 +700,7 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
 
   const downloadBatchZip = async () => {
     const zip = new JSZip()
-    const ext = batchFormat === 'image/png' ? 'png' : batchFormat === 'image/webp' ? 'webp' : 'jpg'
+    const ext = getExtensionForImageFormat(batchFormat)
     batchFiles.forEach((item) => {
       if (item.converted) {
         zip.file(`${stripExtension(item.file.name)}.${ext}`, item.converted.blob)
@@ -724,10 +760,10 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
         <div>
           {!photoFile ? (
             <DropZone
-              accept="image/*"
+              accept={ACCEPTED_IMAGE_EXTENSIONS}
               accent="emerald"
               onFiles={(files) => void loadPhoto(files[0])}
-              title="Drop a photo to edit, resize, or create a Passport / ID photo"
+              title="Drop any photo (PNG, JPG, HEIC, SVG, TIFF, WebP, BMP, AVIF)"
               subtitle="Remove & replace backgrounds (White, Blue, Custom), crop to passport sizes, adjust colors, and export print-ready sheets."
             />
           ) : (
@@ -1472,12 +1508,15 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
                       <span className="mb-1 block font-semibold">Output Format</span>
                       <select
                         value={exportFormat}
-                        onChange={(e) => setExportFormat(e.target.value as typeof exportFormat)}
+                        onChange={(e) => setExportFormat(e.target.value as ImageOutputFormat)}
                         className="w-full rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-2 font-semibold dark:border-slate-700 dark:bg-slate-800"
                       >
-                        <option value="image/png">PNG (Supports Transparent)</option>
+                        <option value="image/png">PNG (Lossless / Transparent)</option>
                         <option value="image/jpeg">JPEG (Passport / Web)</option>
                         <option value="image/webp">WebP (Compact)</option>
+                        <option value="image/avif">AVIF (Next-Gen)</option>
+                        <option value="image/bmp">BMP (Bitmap)</option>
+                        <option value="image/x-icon">ICO (Favicon 16/32/48)</option>
                       </select>
                     </label>
                     <label>
@@ -1496,13 +1535,23 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
                       />
                     </label>
                   </div>
-                  <button
-                    onClick={downloadEditedPhoto}
-                    className="mt-3 flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 py-3 text-sm font-semibold text-white shadow-sm hover:bg-emerald-500"
-                  >
-                    <Download className="h-4 w-4" />
-                    Download Edited Photo {estimatedBytes ? `(~${formatBytes(estimatedBytes)})` : ''}
-                  </button>
+                  <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-3">
+                    <button
+                      onClick={() => void downloadEditedPhoto()}
+                      className="flex items-center justify-center gap-2 rounded-xl bg-emerald-600 py-3 text-sm font-semibold text-white shadow-sm hover:bg-emerald-500 sm:col-span-2"
+                    >
+                      <Download className="h-4 w-4" />
+                      Download {estimatedBytes ? `(~${formatBytes(estimatedBytes)})` : ''}
+                    </button>
+                    <button
+                      onClick={() => void downloadFaviconPack()}
+                      title="Download favicon.ico + 16, 32, 48, 180, 192, 512 PNG icon pack"
+                      className="flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 py-3 text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      Icon Pack
+                    </button>
+                  </div>
                 </div>
               </div>
             </div>
@@ -1514,13 +1563,13 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
       {activeTool === 'photo-convert' && (
         <div className="space-y-5">
           <DropZone
-            accept="image/*"
+            accept={ACCEPTED_IMAGE_EXTENSIONS}
             multiple
             compact={batchFiles.length > 0}
             accent="emerald"
             onFiles={(files) => void addBatchFiles(files)}
-            title="Drop multiple photos to convert format & resize in batch"
-            subtitle="PNG ↔ JPEG ↔ WebP with custom max pixel dimensions and ZIP download."
+            title="Drop photos (HEIC, SVG, TIFF, PNG, JPG, WebP, BMP, AVIF, GIF)"
+            subtitle="Convert iPhone HEIC, rasterize SVG, decode TIFF, or batch convert to PNG, JPEG, WebP, AVIF, BMP, or ICO."
           />
 
           {batchFiles.length > 0 && (
@@ -1531,12 +1580,27 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
                     <span className="mb-1 block font-semibold">Target Format</span>
                     <select
                       value={batchFormat}
-                      onChange={(e) => setBatchFormat(e.target.value as typeof batchFormat)}
+                      onChange={(e) => setBatchFormat(e.target.value as ImageOutputFormat)}
                       className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 font-semibold dark:border-slate-700 dark:bg-slate-800"
                     >
                       <option value="image/webp">WebP</option>
                       <option value="image/jpeg">JPEG</option>
                       <option value="image/png">PNG</option>
+                      <option value="image/avif">AVIF</option>
+                      <option value="image/bmp">BMP</option>
+                      <option value="image/x-icon">ICO (Favicon)</option>
+                    </select>
+                  </label>
+                  <label>
+                    <span className="mb-1 block font-semibold">SVG Scale</span>
+                    <select
+                      value={batchSvgScale}
+                      onChange={(e) => setBatchSvgScale(Number(e.target.value))}
+                      className="rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-2 font-semibold dark:border-slate-700 dark:bg-slate-800"
+                    >
+                      <option value={1}>1×</option>
+                      <option value={2}>2×</option>
+                      <option value={4}>4×</option>
                     </select>
                   </label>
                   <label>
@@ -1618,8 +1682,7 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
                     {item.converted && (
                       <button
                         onClick={() => {
-                          const ext =
-                            batchFormat === 'image/png' ? 'png' : batchFormat === 'image/webp' ? 'webp' : 'jpg'
+                          const ext = getExtensionForImageFormat(batchFormat)
                           downloadBlob(item.converted!.blob, `${stripExtension(item.file.name)}.${ext}`)
                         }}
                         className="mt-2 w-full rounded-lg bg-slate-900 py-1.5 text-[11px] font-semibold text-white hover:bg-emerald-600 dark:bg-slate-800"

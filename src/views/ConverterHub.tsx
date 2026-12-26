@@ -8,6 +8,7 @@ import {
   FileText,
   Loader2,
   RefreshCw,
+  X,
 } from 'lucide-react'
 import { DropZone } from '../components/DropZone'
 import type { HandoffPayload, StudioToolId } from '../types/studio'
@@ -18,7 +19,9 @@ import {
   htmlToMarkdown,
   htmlToVectorPdfBytes,
   markdownToHtml,
+  odtToHtml,
   pdfToHtml,
+  rtfToHtml,
   sanitizeHtml,
 } from '../utils/docEngine'
 import {
@@ -58,6 +61,12 @@ export const ConverterHub: React.FC<ConverterHubProps> = ({
         let md = ''
         if (lower.endsWith('.docx')) {
           html = await docxToHtml(file)
+          md = htmlToMarkdown(html)
+        } else if (lower.endsWith('.odt')) {
+          html = await odtToHtml(file)
+          md = htmlToMarkdown(html)
+        } else if (lower.endsWith('.rtf')) {
+          html = rtfToHtml(await readFileAsText(file))
           md = htmlToMarkdown(html)
         } else if (lower.endsWith('.pdf')) {
           html = await pdfToHtml(file)
@@ -102,7 +111,7 @@ export const ConverterHub: React.FC<ConverterHubProps> = ({
     try {
       if (target === 'pdf') {
         const bytes = await htmlToVectorPdfBytes(sourceHtml)
-        downloadBlob(new Blob([bytes.buffer as ArrayBuffer], { type: 'application/pdf' }), `${base}.pdf`)
+        downloadBlob(new Blob([bytes.slice()], { type: 'application/pdf' }), `${base}.pdf`)
       } else if (target === 'docx') {
         const blob = await htmlToDocxBlob(sourceHtml)
         downloadBlob(blob, `${base}.docx`)
@@ -138,14 +147,14 @@ export const ConverterHub: React.FC<ConverterHubProps> = ({
       </div>
 
       <DropZone
-        accept=".pdf,.docx,.md,.markdown,.html,.txt"
+        accept=".pdf,.docx,.odt,.rtf,.md,.markdown,.html,.txt"
         accent="amber"
         compact={!!sourceFile}
         onFiles={(files) => void loadSource(files[0])}
         title={
           sourceFile
             ? `Loaded: ${sourceFile.name} (${formatBytes(sourceFile.size)})`
-            : 'Drop a Word (.docx), PDF (.pdf), Markdown (.md), or HTML file'
+            : 'Drop a Word (.docx), ODT, RTF, PDF, Markdown (.md), or HTML file'
         }
         subtitle="100% browser-side conversion with zero uploads."
       />
@@ -160,9 +169,21 @@ export const ConverterHub: React.FC<ConverterHubProps> = ({
         <div className="mt-6 space-y-6">
           {/* Direct Download Targets */}
           <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900">
-            <h2 className="font-display text-sm font-bold uppercase tracking-wider text-slate-400">
-              Convert & Download As
-            </h2>
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="font-display text-sm font-bold uppercase tracking-wider text-slate-400">
+                Convert & Download As
+              </h2>
+              <button
+                onClick={() => {
+                  setSourceFile(null)
+                  setSourceHtml('')
+                  setSourceMd('')
+                }}
+                className="flex items-center gap-1 rounded-xl border border-slate-200 px-3 py-1 text-xs font-semibold text-slate-600 hover:bg-rose-50 hover:text-rose-600 dark:border-slate-700 dark:text-slate-300"
+              >
+                <X className="h-3.5 w-3.5" /> Clear File
+              </button>
+            </div>
             <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
               {(
                 [

@@ -3,13 +3,16 @@
 import React, { useState } from 'react'
 import { motion } from 'framer-motion'
 import {
+  Archive,
   ArrowRight,
+  BookOpen,
   Code2,
   Combine,
   FileCode2,
   FileDiff,
   FileEdit,
   FileImage,
+  FileSpreadsheet,
   FileText,
   Home,
   Images,
@@ -21,6 +24,7 @@ import {
   Scissors,
   ShieldCheck,
   Sliders,
+  Type,
   UserSquare2,
   Zap,
 } from 'lucide-react'
@@ -52,6 +56,10 @@ const TOOL_ICON: Record<StudioToolId, React.ComponentType<{ className?: string }
   'ocr-studio': ScanText,
   'qr-studio': QrCode,
   'diff-studio': FileDiff,
+  'archive-studio': Archive,
+  'ebook-studio': BookOpen,
+  'font-studio': Type,
+  'office-studio': FileSpreadsheet,
 }
 
 const CATEGORY_STYLE: Record<
@@ -91,7 +99,7 @@ const CATEGORY_STYLE: Record<
   utilities: {
     iconBg: 'bg-indigo-500/10 text-indigo-600 dark:bg-indigo-500/15 dark:text-indigo-400',
     badge: 'bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300',
-    label: 'OCR • QR • Diff',
+    label: 'Extras',
     hoverBorder: 'hover:border-indigo-300 dark:hover:border-indigo-700/70',
   },
 }
@@ -103,7 +111,7 @@ const FILTER_TABS: { id: 'all' | ToolCategory; label: string }[] = [
   { id: 'markdown', label: 'Markdown' },
   { id: 'photo', label: 'Photo & Passport' },
   { id: 'convert', label: 'Converters' },
-  { id: 'utilities', label: 'OCR, QR & Diff' },
+  { id: 'utilities', label: 'Archives, Ebook, Font & Extras' },
 ]
 
 export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
@@ -118,9 +126,28 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
     const first = files[0]
     const name = first.name.toLowerCase()
     const isPdf = name.endsWith('.pdf') || first.type === 'application/pdf'
-    const isDocx = name.endsWith('.docx')
+    const isDocx = /\.(docx|odt|rtf)$/i.test(name)
     const isMd = name.endsWith('.md') || name.endsWith('.markdown') || name.endsWith('.txt')
-    const isImg = first.type.startsWith('image/')
+    const isOffice = /\.(xlsx|csv|tsv|pptx)$/i.test(name)
+    const isArchive = /\.(zip|tar|gz|tgz)$/i.test(name)
+    const isEpub = /\.(epub|fb2|mobi|azw3)$/i.test(name)
+    const isFont = /\.(ttf|otf|woff)$/i.test(name)
+    const isImg =
+      first.type.startsWith('image/') ||
+      /\.(heic|heif|tiff?|svg|bmp|avif|gif|png|jpe?g|webp)$/i.test(name)
+
+    if (isOffice) {
+      return [{ label: 'Open in Excel, CSV & PowerPoint Studio', tool: 'office-studio' as StudioToolId, payload: { file: first } }]
+    }
+    if (isArchive) {
+      return [{ label: 'Browse, Extract & Convert Archive', tool: 'archive-studio' as StudioToolId, payload: { file: first } }]
+    }
+    if (isEpub) {
+      return [{ label: 'Open in Ebook Reader & Converter', tool: 'ebook-studio' as StudioToolId, payload: { file: first } }]
+    }
+    if (isFont) {
+      return [{ label: 'Preview & Convert Font', tool: 'font-studio' as StudioToolId, payload: { file: first } }]
+    }
 
     if (isPdf) {
       if (files.length > 1) {
@@ -134,6 +161,7 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
         { label: 'Split / Rotate / Organize', tool: 'pdf-organize' as StudioToolId, payload: { file: first } },
         { label: 'Convert PDF to Word / MD', tool: 'converter-hub' as StudioToolId, payload: { file: first } },
         { label: 'Export PDF to Images', tool: 'pdf-to-images' as StudioToolId, payload: { file: first } },
+        { label: 'Extract Tables to Excel / CSV', tool: 'office-studio' as StudioToolId, payload: { file: first } },
         { label: 'Run OCR on Scanned PDF', tool: 'ocr-studio' as StudioToolId, payload: { file: first } },
       ]
     }
@@ -244,14 +272,15 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
                 multiple
                 onFiles={handleUniversalDrop}
                 title="Drop any file to start instantly"
-                subtitle="PDF, Word (.docx), Markdown (.md), or Photos (PNG/JPG/WebP)"
+                subtitle="PDF, Word, Markdown, Photos (HEIC/SVG/TIFF/PNG/JPG), Archives (ZIP/TAR), EPUB, or Fonts"
                 compact
               >
                 <div className="flex flex-wrap justify-center gap-1.5 text-[11px] font-medium text-slate-500 dark:text-slate-400">
                   <span className="rounded-md bg-slate-100 px-2 py-0.5 dark:bg-slate-800">.pdf</span>
-                  <span className="rounded-md bg-slate-100 px-2 py-0.5 dark:bg-slate-800">.docx</span>
-                  <span className="rounded-md bg-slate-100 px-2 py-0.5 dark:bg-slate-800">.md</span>
-                  <span className="rounded-md bg-slate-100 px-2 py-0.5 dark:bg-slate-800">.png / .jpg / .webp</span>
+                  <span className="rounded-md bg-slate-100 px-2 py-0.5 dark:bg-slate-800">.docx / .md</span>
+                  <span className="rounded-md bg-slate-100 px-2 py-0.5 dark:bg-slate-800">.heic / .svg / .png</span>
+                  <span className="rounded-md bg-slate-100 px-2 py-0.5 dark:bg-slate-800">.zip / .tar.gz</span>
+                  <span className="rounded-md bg-slate-100 px-2 py-0.5 dark:bg-slate-800">.epub / .ttf</span>
                 </div>
               </DropZone>
             ) : (

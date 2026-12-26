@@ -25,6 +25,7 @@ import {
   CheckSquare,
   Code,
   Download,
+  Eye,
   FileCode2,
   FileText,
   FolderOpen,
@@ -42,8 +43,10 @@ import {
   Table as TableIcon,
   Underline as UnderlineIcon,
   Undo2,
+  X,
 } from 'lucide-react'
 import { SmoothColorPicker } from '../components/SmoothColorPicker'
+import { PdfPreviewModal } from '../components/PdfPreviewModal'
 import type { HandoffPayload, StudioToolId } from '../types/studio'
 import {
   docxToHtml,
@@ -52,7 +55,9 @@ import {
   htmlToMarkdown,
   htmlToVectorPdfBytes,
   markdownToHtml,
+  odtToHtml,
   pdfToHtml,
+  rtfToHtml,
   sanitizeHtml,
 } from '../utils/docEngine'
 import {
@@ -129,6 +134,7 @@ export const WordStudio: React.FC<WordStudioProps> = ({
   const [showFind, setShowFind] = useState(false)
   const [findText, setFindText] = useState('')
   const [replaceText, setReplaceText] = useState('')
+  const [previewPdfBytes, setPreviewPdfBytes] = useState<Uint8Array | null>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const imgInputRef = useRef<HTMLInputElement>(null)
 
@@ -172,6 +178,10 @@ export const WordStudio: React.FC<WordStudioProps> = ({
         let html = ''
         if (lower.endsWith('.docx')) {
           html = await docxToHtml(file)
+        } else if (lower.endsWith('.odt')) {
+          html = await odtToHtml(file)
+        } else if (lower.endsWith('.rtf')) {
+          html = rtfToHtml(await readFileAsText(file))
         } else if (lower.endsWith('.md') || lower.endsWith('.markdown')) {
           const md = await readFileAsText(file)
           html = markdownToHtml(md)
@@ -234,12 +244,25 @@ export const WordStudio: React.FC<WordStudioProps> = ({
     try {
       const bytes = await htmlToVectorPdfBytes(editor.getHTML())
       downloadBlob(
-        new Blob([bytes.buffer as ArrayBuffer], { type: 'application/pdf' }),
+        new Blob([bytes.slice()], { type: 'application/pdf' }),
         `${docTitle || 'document'}.pdf`,
       )
       notify('success', 'PDF exported', 'Selectable vector PDF downloaded.')
     } catch (e) {
       notify('error', 'PDF export failed', String(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const previewPdf = async () => {
+    if (!editor) return
+    setBusy(true)
+    try {
+      const bytes = await htmlToVectorPdfBytes(editor.getHTML())
+      setPreviewPdfBytes(bytes)
+    } catch (e) {
+      notify('error', 'PDF preview failed', String(e))
     } finally {
       setBusy(false)
     }
@@ -387,18 +410,30 @@ export const WordStudio: React.FC<WordStudioProps> = ({
             className="flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
           >
             <FolderOpen className="h-3.5 w-3.5" />
-            Open (.docx / .md / .pdf)
+            Open (.docx / .odt / .rtf / .md / .pdf)
           </button>
           <input
             ref={fileInputRef}
             type="file"
-            accept=".docx,.md,.markdown,.pdf,.txt,.html"
+            accept=".docx,.odt,.rtf,.md,.markdown,.pdf,.txt,.html"
             className="hidden"
             onChange={(e) => {
               if (e.target.files?.[0]) void importFile(e.target.files[0])
               e.target.value = ''
             }}
           />
+
+          <button
+            onClick={() => {
+              editor?.commands.setContent('<p></p>')
+              setDocTitle('Untitled Document')
+              notify('info', 'Document cleared')
+            }}
+            title="Clear document"
+            className="flex items-center gap-1 rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-600 hover:bg-rose-50 hover:text-rose-600 dark:border-slate-700 dark:text-slate-300"
+          >
+            <X className="h-3.5 w-3.5" /> Clear
+          </button>
 
           <button
             onClick={sendToMarkdownStudio}
@@ -413,6 +448,12 @@ export const WordStudio: React.FC<WordStudioProps> = ({
             className="rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200"
           >
             .MD
+          </button>
+          <button
+            onClick={previewPdf}
+            className="flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-100 dark:border-rose-900 dark:bg-rose-950/50 dark:text-rose-300"
+          >
+            <Eye className="h-3.5 w-3.5" /> Preview PDF
           </button>
           <button
             onClick={exportPdf}
@@ -629,6 +670,11 @@ export const WordStudio: React.FC<WordStudioProps> = ({
           <EditorContent editor={editor} />
         </div>
       </div>
+      <PdfPreviewModal
+        pdfBytes={previewPdfBytes}
+        fileName={`${docTitle || 'document'}.pdf`}
+        onClose={() => setPreviewPdfBytes(null)}
+      />
     </div>
   )
 }

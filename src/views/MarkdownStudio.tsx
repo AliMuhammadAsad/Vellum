@@ -21,8 +21,10 @@ import {
   ListTree,
   Quote,
   Table as TableIcon,
+  X,
 } from 'lucide-react'
 import type { HandoffPayload, StudioToolId } from '../types/studio'
+import { PdfPreviewModal } from '../components/PdfPreviewModal'
 import {
   docxToHtml,
   escapeHtml,
@@ -121,6 +123,7 @@ export const MarkdownStudio: React.FC<MarkdownStudioProps> = ({
   const [previewTheme, setPreviewTheme] = useState<'clean' | 'serif' | 'dark'>('clean')
   const [showToc, setShowToc] = useState(false)
   const [busy, setBusy] = useState(false)
+  const [previewPdfBytes, setPreviewPdfBytes] = useState<Uint8Array | null>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
 
@@ -197,12 +200,24 @@ export const MarkdownStudio: React.FC<MarkdownStudioProps> = ({
     try {
       const bytes = await htmlToVectorPdfBytes(renderedHtml)
       downloadBlob(
-        new Blob([bytes.buffer as ArrayBuffer], { type: 'application/pdf' }),
+        new Blob([bytes.slice()], { type: 'application/pdf' }),
         `${title || 'markdown'}.pdf`,
       )
       notify('success', 'Markdown exported to PDF')
     } catch (e) {
       notify('error', 'PDF export failed', String(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const previewPdf = async () => {
+    setBusy(true)
+    try {
+      const bytes = await htmlToVectorPdfBytes(renderedHtml)
+      setPreviewPdfBytes(bytes)
+    } catch (e) {
+      notify('error', 'PDF preview failed', String(e))
     } finally {
       setBusy(false)
     }
@@ -293,6 +308,18 @@ export const MarkdownStudio: React.FC<MarkdownStudioProps> = ({
           />
 
           <button
+            onClick={() => {
+              setMarkdown('')
+              setTitle('Untitled')
+              notify('info', 'Markdown cleared')
+            }}
+            title="Clear markdown"
+            className="flex items-center gap-1 rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-600 hover:bg-rose-50 hover:text-rose-600 dark:border-slate-700 dark:text-slate-300"
+          >
+            <X className="h-3.5 w-3.5" /> Clear
+          </button>
+
+          <button
             onClick={() => onNavigate('word-studio', { html: renderedHtml, fileName: `${title}.docx` })}
             className="flex items-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-semibold text-blue-700 hover:bg-blue-100 dark:border-blue-900 dark:bg-blue-950/50 dark:text-blue-300"
           >
@@ -320,6 +347,12 @@ export const MarkdownStudio: React.FC<MarkdownStudioProps> = ({
             className="flex items-center gap-1.5 rounded-xl bg-blue-600 px-3 py-2 text-xs font-semibold text-white hover:bg-blue-500"
           >
             <Download className="h-3.5 w-3.5" /> Word
+          </button>
+          <button
+            onClick={previewPdf}
+            className="flex items-center gap-1.5 rounded-xl border border-violet-200 bg-violet-50 px-3 py-2 text-xs font-semibold text-violet-700 hover:bg-violet-100 dark:border-violet-900 dark:bg-violet-950/50 dark:text-violet-300"
+          >
+            <Eye className="h-3.5 w-3.5" /> Preview PDF
           </button>
           <button
             onClick={exportPdf}
@@ -487,6 +520,11 @@ export const MarkdownStudio: React.FC<MarkdownStudioProps> = ({
           )}
         </div>
       </div>
+      <PdfPreviewModal
+        pdfBytes={previewPdfBytes}
+        fileName={`${title || 'markdown'}.pdf`}
+        onClose={() => setPreviewPdfBytes(null)}
+      />
     </div>
   )
 }

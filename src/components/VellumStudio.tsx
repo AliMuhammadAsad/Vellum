@@ -52,7 +52,15 @@ const PDF_TOOLS: StudioToolId[] = [
 ]
 
 const PHOTO_TOOLS: StudioToolId[] = ['photo-studio', 'photo-convert']
-const UTILITY_TOOLS: StudioToolId[] = ['ocr-studio', 'qr-studio', 'diff-studio']
+const UTILITY_TOOLS: StudioToolId[] = [
+  'office-studio',
+  'archive-studio',
+  'ebook-studio',
+  'font-studio',
+  'ocr-studio',
+  'qr-studio',
+  'diff-studio',
+]
 
 type ViewGroup = 'home' | 'pdf' | 'word' | 'markdown' | 'photo' | 'convert' | 'utilities'
 

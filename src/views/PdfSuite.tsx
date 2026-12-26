@@ -36,6 +36,7 @@ import {
   Underline as UnderlineIcon,
   Undo2,
   Unlock,
+  X,
 } from 'lucide-react'
 import { DropZone } from '../components/DropZone'
 import { SignatureModal } from '../components/SignatureModal'
@@ -55,6 +56,7 @@ import {
   compressPdfByRasterizing,
   convertPdfToGrayscale,
   cropPdfMargins,
+  extractEmbeddedImagesFromPdf,
   flattenPdfForms,
   imagesToPdf,
   mergePdfs,
@@ -179,6 +181,10 @@ export const PdfSuite: React.FC<PdfSuiteProps> = ({
     { pageNumber: number; dataUrl: string; fileName: string; blob: Blob }[]
   >([])
   const [p2iZip, setP2iZip] = useState<Blob | null>(null)
+  const [embeddedImgs, setEmbeddedImgs] = useState<
+    { id: string; pageNumber: number; fileName: string; dataUrl: string; blob: Blob; width: number; height: number }[]
+  >([])
+  const [embeddedZip, setEmbeddedZip] = useState<Blob | null>(null)
 
   // ---------------- 6. UTILITIES (WATERMARK / COMPRESS) STATE ----------------
   const [utilFile, setUtilFile] = useState<File | null>(null)
@@ -205,7 +211,9 @@ export const PdfSuite: React.FC<PdfSuiteProps> = ({
       .then((res) => {
         if (!cancelled) setRenderedPage(res)
       })
-      .catch((err) => notify('error', 'Failed to render PDF page', String(err)))
+      .catch((err) => {
+        if (!cancelled) notify('error', 'Failed to render PDF page', String(err))
+      })
       .finally(() => {
         clearTimeout(startTimer)
         if (!cancelled) setBusy(false)
@@ -223,8 +231,12 @@ export const PdfSuite: React.FC<PdfSuiteProps> = ({
         setBusy(true)
         const buf = await readFileAsArrayBuffer(file)
         const { pdf: doc, destroy } = await openPdfDocument(buf)
-        const numPages = doc.numPages
-        await destroy()
+        let numPages = 0
+        try {
+          numPages = doc.numPages
+        } finally {
+          await destroy()
+        }
         setEditFile(file)
         setEditBuffer(buf)
         setEditPageCount(numPages)
@@ -401,7 +413,7 @@ export const PdfSuite: React.FC<PdfSuiteProps> = ({
       const img = new Image()
       await new Promise<void>((res, rej) => {
         img.onload = () => res()
-        img.onerror = rej
+        img.onerror = () => rej(new Error('Failed to decode image'))
         img.src = dataUrl
       })
       const aspect = img.naturalHeight / img.naturalWidth
@@ -436,7 +448,7 @@ export const PdfSuite: React.FC<PdfSuiteProps> = ({
       setBusy(true)
       const bytes = await applyPdfAnnotations(editBuffer, annotations)
       downloadBlob(
-        new Blob([bytes.buffer as ArrayBuffer], { type: 'application/pdf' }),
+        new Blob([bytes.slice()], { type: 'application/pdf' }),
         `${stripExtension(editFile.name)}_edited.pdf`,
       )
       notify('success', 'Edited PDF downloaded', `${annotations.length} annotation(s) embedded cleanly.`)
@@ -460,8 +472,12 @@ export const PdfSuite: React.FC<PdfSuiteProps> = ({
           pdfs.map(async (file) => {
             const buf = await readFileAsArrayBuffer(file)
             const { pdf: doc, destroy } = await openPdfDocument(buf)
-            const pages = doc.numPages
-            await destroy()
+            let pages = 0
+            try {
+              pages = doc.numPages
+            } finally {
+              await destroy()
+            }
             return { id: uid('m'), file, pages }
           }),
         )
@@ -483,7 +499,7 @@ export const PdfSuite: React.FC<PdfSuiteProps> = ({
     setBusy(true)
     try {
       const bytes = await mergePdfs(mergeList.map((m) => m.file))
-      downloadBlob(new Blob([bytes.buffer as ArrayBuffer], { type: 'application/pdf' }), 'vellum_merged.pdf')
+      downloadBlob(new Blob([bytes.slice()], { type: 'application/pdf' }), 'vellum_merged.pdf')
       notify('success', 'PDFs merged!', `${mergeList.length} files combined cleanly.`)
     } catch (e) {
       notify('error', 'Merge failed', String(e))
@@ -500,7 +516,7 @@ export const PdfSuite: React.FC<PdfSuiteProps> = ({
     setBusy(true)
     try {
       const bytes = await mergePdfs(mergeList.map((m) => m.file))
-      const mergedFile = new File([bytes.buffer as ArrayBuffer], 'vellum_merged.pdf', {
+      const mergedFile = new File([bytes.slice()], 'vellum_merged.pdf', {
         type: 'application/pdf',
       })
       if (destination === 'organize') {
@@ -560,7 +576,7 @@ export const PdfSuite: React.FC<PdfSuiteProps> = ({
         target.map((p) => ({ pageIndex: p.originalIndex, rotation: p.rotation })),
       )
       downloadBlob(
-        new Blob([bytes.buffer as ArrayBuffer], { type: 'application/pdf' }),
+        new Blob([bytes.slice()], { type: 'application/pdf' }),
         `${stripExtension(orgFile.name)}_${onlySelected ? 'extracted' : 'organized'}.pdf`,
       )
       notify('success', 'PDF exported', `${target.length} page(s) saved.`)
@@ -647,7 +663,7 @@ export const PdfSuite: React.FC<PdfSuiteProps> = ({
     setBusy(true)
     try {
       const bytes = await imagesToPdf(imgItems, imgPdfOpts)
-      downloadBlob(new Blob([bytes.buffer as ArrayBuffer], { type: 'application/pdf' }), 'vellum_images.pdf')
+      downloadBlob(new Blob([bytes.slice()], { type: 'application/pdf' }), 'vellum_images.pdf')
       notify('success', 'PDF created from images', `${imgItems.length} image(s) packed in ${imgPdfOpts.layout} layout.`)
     } catch (e) {
       notify('error', 'Failed to create PDF', String(e))
@@ -678,6 +694,26 @@ export const PdfSuite: React.FC<PdfSuiteProps> = ({
     }
   }
 
+  const runExtractEmbeddedImages = async () => {
+    if (!p2iFile) return
+    setBusy(true)
+    try {
+      const buf = await readFileAsArrayBuffer(p2iFile)
+      const res = await extractEmbeddedImagesFromPdf(buf, p2iFile.name)
+      setEmbeddedImgs(res.images)
+      setEmbeddedZip(res.images.length ? res.zipBlob : null)
+      if (res.images.length) {
+        notify('success', `Extracted ${res.images.length} embedded image(s)`, 'Pulled raw photos directly from the PDF.')
+      } else {
+        notify('info', 'No embedded JPEG images found', 'Use "Render Pages" to export full pages as images instead.')
+      }
+    } catch (e) {
+      notify('error', 'Image extraction failed', String(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
   // ---------- UTILITIES HANDLERS ----------
   const runWatermarkAndNumbers = async () => {
     if (!utilFile) return
@@ -694,7 +730,7 @@ export const PdfSuite: React.FC<PdfSuiteProps> = ({
         stripMetadata: stripMeta,
       })
       downloadBlob(
-        new Blob([bytes.buffer as ArrayBuffer], { type: 'application/pdf' }),
+        new Blob([bytes.slice()], { type: 'application/pdf' }),
         `${stripExtension(utilFile.name)}_updated.pdf`,
       )
       notify('success', 'PDF updated!', 'Watermark, page numbers, and metadata settings applied.')
@@ -713,7 +749,7 @@ export const PdfSuite: React.FC<PdfSuiteProps> = ({
       const bytes = await compressPdfByRasterizing(buf, compressQuality, compressScale)
       const savedPct = Math.round((1 - bytes.byteLength / utilFile.size) * 100)
       downloadBlob(
-        new Blob([bytes.buffer as ArrayBuffer], { type: 'application/pdf' }),
+        new Blob([bytes.slice()], { type: 'application/pdf' }),
         `${stripExtension(utilFile.name)}_compressed.pdf`,
       )
       notify(
@@ -762,7 +798,7 @@ export const PdfSuite: React.FC<PdfSuiteProps> = ({
         indices.map((idx) => ({ pageIndex: idx, rotation: 0 })),
       )
       downloadBlob(
-        new Blob([bytes.buffer as ArrayBuffer], { type: 'application/pdf' }),
+        new Blob([bytes.slice()], { type: 'application/pdf' }),
         `${stripExtension(orgFile.name)}_pages_${rangeInput.replace(/\s+/g, '')}.pdf`,
       )
       notify('success', 'Page range extracted', `${indices.length} page(s) exported.`)
@@ -785,7 +821,7 @@ export const PdfSuite: React.FC<PdfSuiteProps> = ({
         right: cropRight,
       })
       downloadBlob(
-        new Blob([bytes.buffer as ArrayBuffer], { type: 'application/pdf' }),
+        new Blob([bytes.slice()], { type: 'application/pdf' }),
         `${stripExtension(utilFile.name)}_cropped.pdf`,
       )
       notify('success', 'PDF margins cropped')
@@ -803,7 +839,7 @@ export const PdfSuite: React.FC<PdfSuiteProps> = ({
       const buf = await readFileAsArrayBuffer(utilFile)
       const bytes = await convertPdfToGrayscale(buf, 1.6)
       downloadBlob(
-        new Blob([bytes.buffer as ArrayBuffer], { type: 'application/pdf' }),
+        new Blob([bytes.slice()], { type: 'application/pdf' }),
         `${stripExtension(utilFile.name)}_grayscale.pdf`,
       )
       notify('success', 'Converted to print-friendly Grayscale PDF')
@@ -827,7 +863,7 @@ export const PdfSuite: React.FC<PdfSuiteProps> = ({
         subject: metaSubject,
       })
       downloadBlob(
-        new Blob([bytes.buffer as ArrayBuffer], { type: 'application/pdf' }),
+        new Blob([bytes.slice()], { type: 'application/pdf' }),
         `${stripExtension(utilFile.name)}_formatted.pdf`,
       )
       notify('success', 'Headers, footers & metadata applied')
@@ -853,7 +889,7 @@ export const PdfSuite: React.FC<PdfSuiteProps> = ({
         allowModifying,
       })
       downloadBlob(
-        new Blob([bytes.buffer as ArrayBuffer], { type: 'application/pdf' }),
+        new Blob([bytes.slice()], { type: 'application/pdf' }),
         `${stripExtension(utilFile.name)}_protected.pdf`,
       )
       notify('success', 'PDF password-protected', 'Encrypted with 128-bit RC4 password protection.')
@@ -875,7 +911,7 @@ export const PdfSuite: React.FC<PdfSuiteProps> = ({
       const buf = await readFileAsArrayBuffer(utilFile)
       const bytes = await unlockPdf(buf, unlockPassword)
       downloadBlob(
-        new Blob([bytes.buffer as ArrayBuffer], { type: 'application/pdf' }),
+        new Blob([bytes.slice()], { type: 'application/pdf' }),
         `${stripExtension(utilFile.name)}_unlocked.pdf`,
       )
       notify('success', 'Unlocked PDF downloaded', 'Password protection removed cleanly.')
@@ -893,7 +929,7 @@ export const PdfSuite: React.FC<PdfSuiteProps> = ({
       const buf = await readFileAsArrayBuffer(utilFile)
       const { bytes, fieldCount } = await flattenPdfForms(buf)
       downloadBlob(
-        new Blob([bytes.buffer as ArrayBuffer], { type: 'application/pdf' }),
+        new Blob([bytes.slice()], { type: 'application/pdf' }),
         `${stripExtension(utilFile.name)}_flattened.pdf`,
       )
       notify(
@@ -2045,14 +2081,24 @@ export const PdfSuite: React.FC<PdfSuiteProps> = ({
                 </div>
               </div>
 
-              <button
-                disabled={!imgItems.length || busy}
-                onClick={buildPdfFromImages}
-                className="mt-2 flex w-full items-center justify-center gap-2 rounded-xl bg-rose-600 py-3 text-sm font-semibold text-white shadow-sm hover:bg-rose-500 disabled:opacity-40"
-              >
-                <Download className="h-4 w-4" />
-                Generate PDF ({imgItems.length} images)
-              </button>
+              <div className="mt-2 flex gap-2">
+                {imgItems.length > 0 && (
+                  <button
+                    onClick={() => setImgItems([])}
+                    className="flex items-center justify-center gap-1 rounded-xl border border-slate-200 px-3 py-3 text-xs font-semibold text-slate-600 hover:bg-rose-50 hover:text-rose-600 dark:border-slate-700 dark:text-slate-300"
+                  >
+                    <X className="h-3.5 w-3.5" /> Clear
+                  </button>
+                )}
+                <button
+                  disabled={!imgItems.length || busy}
+                  onClick={buildPdfFromImages}
+                  className="flex flex-1 items-center justify-center gap-2 rounded-xl bg-rose-600 py-3 text-sm font-semibold text-white shadow-sm hover:bg-rose-500 disabled:opacity-40"
+                >
+                  <Download className="h-4 w-4" />
+                  Generate PDF ({imgItems.length} images)
+                </button>
+              </div>
             </div>
           </div>
         </div>
@@ -2118,21 +2164,80 @@ export const PdfSuite: React.FC<PdfSuiteProps> = ({
                 )}
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <button
                   onClick={runPdfToImages}
                   className="rounded-xl bg-rose-600 px-4 py-2 text-xs font-semibold text-white hover:bg-rose-500"
                 >
                   Render Pages
                 </button>
+                <button
+                  onClick={() => void runExtractEmbeddedImages()}
+                  className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-100 dark:border-rose-900 dark:bg-rose-950/60 dark:text-rose-300"
+                >
+                  Extract Embedded Photos
+                </button>
                 {p2iZip && (
                   <button
                     onClick={() => downloadBlob(p2iZip, `${stripExtension(p2iFile.name)}_images.zip`)}
                     className="flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-500"
                   >
-                    <Download className="h-3.5 w-3.5" /> Download All (ZIP)
+                    <Download className="h-3.5 w-3.5" /> Pages (ZIP)
                   </button>
                 )}
+                {embeddedZip && (
+                  <button
+                    onClick={() => downloadBlob(embeddedZip, `${stripExtension(p2iFile.name)}_embedded_photos.zip`)}
+                    className="flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-500"
+                  >
+                    <Download className="h-3.5 w-3.5" /> Embedded Photos (ZIP)
+                  </button>
+                )}
+                <button
+                  onClick={() => {
+                    setP2iFile(null)
+                    setP2iResults([])
+                    setP2iZip(null)
+                    setEmbeddedImgs([])
+                    setEmbeddedZip(null)
+                  }}
+                  className="flex items-center gap-1 rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-600 hover:bg-rose-50 hover:text-rose-600 dark:border-slate-700 dark:text-slate-300"
+                >
+                  <X className="h-3.5 w-3.5" /> Clear
+                </button>
+              </div>
+            </div>
+          )}
+
+          {embeddedImgs.length > 0 && (
+            <div className="space-y-3">
+              <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">
+                Extracted Embedded Photos ({embeddedImgs.length})
+              </h3>
+              <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4">
+                {embeddedImgs.map((img) => (
+                  <div
+                    key={img.id}
+                    className="rounded-2xl border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-900"
+                  >
+                    <img
+                      src={img.dataUrl}
+                      alt={img.fileName}
+                      className="h-40 w-full rounded-lg bg-slate-100 object-contain dark:bg-slate-950"
+                    />
+                    <div className="mt-2.5 flex items-center justify-between gap-1">
+                      <span className="truncate text-[11px] font-semibold">
+                        Pg {img.pageNumber} ({img.width}×{img.height})
+                      </span>
+                      <button
+                        onClick={() => downloadBlob(img.blob, img.fileName)}
+                        className="rounded-lg bg-slate-900 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-600 dark:bg-slate-800"
+                      >
+                        Save
+                      </button>
+                    </div>
+                  </div>
+                ))}
               </div>
             </div>
           )}
@@ -2181,7 +2286,19 @@ export const PdfSuite: React.FC<PdfSuiteProps> = ({
           />
 
           {utilFile && (
-            <div className="grid gap-5 md:grid-cols-2">
+            <div className="space-y-4">
+              <div className="flex items-center justify-between rounded-2xl border border-slate-200 bg-white px-4 py-2.5 text-xs dark:border-slate-800 dark:bg-slate-900">
+                <span className="truncate font-semibold">
+                  Active PDF: {utilFile.name} ({formatBytes(utilFile.size)})
+                </span>
+                <button
+                  onClick={() => setUtilFile(null)}
+                  className="flex items-center gap-1 rounded-xl border border-slate-200 px-3 py-1 font-semibold text-slate-600 hover:bg-rose-50 hover:text-rose-600 dark:border-slate-700 dark:text-slate-300"
+                >
+                  <X className="h-3.5 w-3.5" /> Clear PDF
+                </button>
+              </div>
+              <div className="grid gap-5 md:grid-cols-2">
               {/* Watermark & Page Numbers */}
               <div className="rounded-2xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
                 <h3 className="font-display text-base font-bold">Watermark & Page Numbers</h3>
@@ -2418,7 +2535,7 @@ export const PdfSuite: React.FC<PdfSuiteProps> = ({
                   <Lock className="h-4 w-4 text-indigo-500" /> Protect PDF (Password)
                 </h3>
                 <p className="mt-1 text-xs text-slate-500">
-                  Encrypt your PDF locally with a password (RC4-128) and permission restrictions.
+                  Standard PDF password protection (RC4-128 compatibility encryption) and permission restrictions. Best for casual sharing rather than high-security archives.
                 </p>
                 <div className="mt-4 space-y-3 text-xs">
                   <input
@@ -2501,6 +2618,7 @@ export const PdfSuite: React.FC<PdfSuiteProps> = ({
                   </div>
                 </div>
               </div>
+            </div>
             </div>
           )}
         </div>

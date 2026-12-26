@@ -1,4 +1,5 @@
 import DOMPurify from 'dompurify'
+import JSZip from 'jszip'
 import mammoth from 'mammoth'
 import { marked } from 'marked'
 import TurndownService from 'turndown'
@@ -123,6 +124,172 @@ export async function docxToHtml(file: File): Promise<string> {
   const arrayBuffer = await readFileAsArrayBuffer(file)
   const result = await mammoth.convertToHtml({ arrayBuffer })
   return sanitizeHtml(result.value)
+}
+
+/**
+ * Parses an OpenDocument Text (.odt) file into clean sanitized HTML.
+ */
+export async function odtToHtml(file: File): Promise<string> {
+  const zip = await JSZip.loadAsync(await readFileAsArrayBuffer(file))
+  const contentFile = zip.file('content.xml')
+  if (!contentFile) throw new Error('Invalid ODT file: missing content.xml')
+
+  const xml = await contentFile.async('text')
+  const doc = new DOMParser().parseFromString(xml, 'application/xml')
+  const officeText = doc.getElementsByTagNameNS('*', 'text')[0]
+  if (!officeText) throw new Error('No document body found in ODT file.')
+
+  const parts: string[] = []
+  const walkNode = (el: Element) => {
+    const local = el.localName
+    if (local === 'h') {
+      const level = Math.min(4, Math.max(1, Number(el.getAttribute('text:outline-level')) || 2))
+      const txt = (el.textContent || '').trim()
+      if (txt) parts.push(`<h${level}>${escapeHtml(txt)}</h${level}>`)
+    } else if (local === 'p') {
+      const txt = (el.textContent || '').trim()
+      if (txt) parts.push(`<p>${escapeHtml(txt)}</p>`)
+    } else if (local === 'list') {
+      const items = Array.from(el.children)
+        .filter((c) => c.localName === 'list-item')
+        .map((li) => `<li>${escapeHtml((li.textContent || '').trim())}</li>`)
+        .filter((s) => s !== '<li></li>')
+      if (items.length) parts.push(`<ul>${items.join('')}</ul>`)
+    } else if (local === 'table') {
+      const rows = Array.from(el.children)
+        .filter((c) => c.localName === 'table-row')
+        .map((tr, rIdx) => {
+          const cells = Array.from(tr.children)
+            .filter((c) => c.localName === 'table-cell')
+            .map((cell) => {
+              const tag = rIdx === 0 ? 'th' : 'td'
+              return `<${tag}>${escapeHtml((cell.textContent || '').trim())}</${tag}>`
+            })
+            .join('')
+          return `<tr>${cells}</tr>`
+        })
+        .join('')
+      if (rows) parts.push(`<table><tbody>${rows}</tbody></table>`)
+    } else {
+      Array.from(el.children).forEach(walkNode)
+    }
+  }
+
+  Array.from(officeText.children).forEach(walkNode)
+  return sanitizeHtml(parts.join('\n') || '<p></p>')
+}
+
+/**
+ * Parses a Rich Text Format (.rtf) file into clean sanitized HTML paragraphs.
+ */
+export function rtfToHtml(rtfText: string): string {
+  const skipDestinations = new Set([
+    'fonttbl',
+    'colortbl',
+    'stylesheet',
+    'info',
+    'pict',
+    'object',
+    'header',
+    'footer',
+    'headerl',
+    'headerr',
+    'footerl',
+    'footerr',
+    'listtable',
+    'listoverridetable',
+    'generator',
+  ])
+
+  const stack: { skip: boolean }[] = [{ skip: false }]
+  let out = ''
+  let i = 0
+  const len = rtfText.length
+
+  while (i < len) {
+    const ch = rtfText[i]
+    const curSkip = stack[stack.length - 1]?.skip ?? false
+
+    if (ch === '{') {
+      stack.push({ skip: curSkip })
+      i++
+      continue
+    }
+    if (ch === '}') {
+      if (stack.length > 1) stack.pop()
+      i++
+      continue
+    }
+    if (ch === '\r' || ch === '\n') {
+      i++
+      continue
+    }
+    if (ch === '\\') {
+      i++
+      if (i >= len) break
+      const next = rtfText[i]
+      if (next === '\\' || next === '{' || next === '}') {
+        if (!curSkip) out += next
+        i++
+        continue
+      }
+      if (next === '~') {
+        if (!curSkip) out += ' '
+        i++
+        continue
+      }
+      if (next === '*') {
+        stack[stack.length - 1].skip = true
+        i++
+        continue
+      }
+      if (next === "'") {
+        const hex = rtfText.slice(i + 1, i + 3)
+        const code = parseInt(hex, 16)
+        if (!curSkip && !isNaN(code)) out += String.fromCharCode(code)
+        i += 3
+        continue
+      }
+      // Control word
+      let word = ''
+      while (i < len && /[a-zA-Z]/.test(rtfText[i])) {
+        word += rtfText[i++]
+      }
+      let param = ''
+      if (i < len && (rtfText[i] === '-' || /\d/.test(rtfText[i]))) {
+        if (rtfText[i] === '-') param += rtfText[i++]
+        while (i < len && /\d/.test(rtfText[i])) param += rtfText[i++]
+      }
+      if (i < len && rtfText[i] === ' ') i++
+
+      if (skipDestinations.has(word)) {
+        stack[stack.length - 1].skip = true
+      } else if (!curSkip) {
+        if (word === 'par' || word === 'line') out += '\n'
+        else if (word === 'tab') out += '\t'
+        else if (word === 'u' && param) {
+          let code = parseInt(param, 10)
+          if (code < 0) code += 65536
+          out += String.fromCharCode(code)
+          // Skip replacement char if present
+          if (i < len && rtfText[i] === '?') i++
+        }
+      }
+      continue
+    }
+
+    if (!curSkip) out += ch
+    i++
+  }
+
+  const paragraphs = out
+    .split(/\n+/)
+    .map((p) => p.trim())
+    .filter(Boolean)
+    .map((p) => `<p>${escapeHtml(p)}</p>`)
+    .join('\n')
+
+  return sanitizeHtml(paragraphs || '<p></p>')
 }
 
 export async function pdfToHtml(file: File): Promise<string> {

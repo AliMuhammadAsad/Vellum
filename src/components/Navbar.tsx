@@ -74,9 +74,9 @@ const NAV_ITEMS: {
     accent: 'text-amber-600 dark:text-amber-400',
   },
   {
-    id: 'ocr-studio',
+    id: 'office-studio',
     label: 'Extras',
-    match: ['ocr-studio', 'qr-studio', 'diff-studio'],
+    match: ['office-studio', 'archive-studio', 'ebook-studio', 'font-studio', 'ocr-studio', 'qr-studio', 'diff-studio'],
     icon: ScanText,
     accent: 'text-indigo-600 dark:text-indigo-400',
   },

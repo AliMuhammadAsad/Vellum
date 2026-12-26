@@ -1,5 +1,5 @@
 import * as pdfjsLib from 'pdfjs-dist'
-import { PDFDocument, StandardFonts, degrees, rgb } from 'pdf-lib'
+import { PDFDict, PDFDocument, PDFName, PDFNumber, PDFRawStream, StandardFonts, degrees, rgb } from 'pdf-lib'
 import { encryptPDF } from '@pdfsmaller/pdf-encrypt-lite'
 import JSZip from 'jszip'
 import { readFileAsArrayBuffer, stripExtension } from './formatters'
@@ -379,7 +379,7 @@ async function fileToNormalizedImageBytes(file: File): Promise<{
     const img = await new Promise<HTMLImageElement>((resolve, reject) => {
       const el = new Image()
       el.onload = () => resolve(el)
-      el.onerror = reject
+      el.onerror = () => reject(new Error('Failed to decode image'))
       el.src = imgUrl
     })
     const isPng = file.type === 'image/png'
@@ -997,4 +997,84 @@ export async function flattenPdfForms(
   }
   const bytes = await pdf.save()
   return { bytes, fieldCount }
+}
+
+/**
+ * Extracts raw embedded images (JPEG / FlateDecode PNG) directly from PDF XObjects
+ * without rasterizing entire pages.
+ */
+export async function extractEmbeddedImagesFromPdf(
+  data: ArrayBuffer,
+  baseName: string,
+): Promise<{
+  images: { id: string; pageNumber: number; fileName: string; dataUrl: string; blob: Blob; width: number; height: number }[]
+  zipBlob: Blob
+}> {
+  const pdf = await PDFDocument.load(data.slice(0), { ignoreEncryption: true })
+  const zip = new JSZip()
+  const results: {
+    id: string
+    pageNumber: number
+    fileName: string
+    dataUrl: string
+    blob: Blob
+    width: number
+    height: number
+  }[] = []
+  const seenRefs = new Set<string>()
+  let count = 0
+
+  const pages = pdf.getPages()
+  for (let pIdx = 0; pIdx < pages.length; pIdx++) {
+    const page = pages[pIdx]
+    const resources = page.node.Resources()
+    if (!resources) continue
+    const xObjectDict = resources.lookupMaybe(PDFName.of('XObject'), PDFDict)
+    if (!xObjectDict) continue
+
+    for (const [key, val] of xObjectDict.entries()) {
+      const refTag = val.toString()
+      if (seenRefs.has(refTag)) continue
+      const lookedUp = pdf.context.lookup(val)
+      if (!(lookedUp instanceof PDFRawStream)) continue
+      const stream = lookedUp
+      const subtype = stream.dict.lookup(PDFName.of('Subtype'))
+      if (subtype !== PDFName.of('Image')) continue
+
+      seenRefs.add(refTag)
+      const widthObj = stream.dict.lookupMaybe(PDFName.of('Width'), PDFNumber)
+      const heightObj = stream.dict.lookupMaybe(PDFName.of('Height'), PDFNumber)
+      const width = widthObj?.asNumber() ?? 0
+      const height = heightObj?.asNumber() ?? 0
+      const filterObj = stream.dict.lookup(PDFName.of('Filter'))
+      const filterName = filterObj?.toString() || ''
+
+      if (filterName.includes('DCTDecode')) {
+        // Direct JPEG bytes inside the PDF!
+        count++
+        const rawBytes = stream.contents
+        const blob = new Blob([rawBytes.slice()], { type: 'image/jpeg' })
+        const dataUrl = await new Promise<string>((resolve, reject) => {
+          const r = new FileReader()
+          r.onload = () => resolve(r.result as string)
+          r.onerror = () => reject(new Error('Failed to encode embedded image.'))
+          r.readAsDataURL(blob)
+        })
+        const fileName = `${stripExtension(baseName)}_img_${String(count).padStart(2, '0')}.jpg`
+        zip.file(fileName, blob)
+        results.push({
+          id: `${pIdx}_${key.toString()}_${count}`,
+          pageNumber: pIdx + 1,
+          fileName,
+          dataUrl,
+          blob,
+          width,
+          height,
+        })
+      }
+    }
+  }
+
+  const zipBlob = await zip.generateAsync({ type: 'blob' })
+  return { images: results, zipBlob }
 }

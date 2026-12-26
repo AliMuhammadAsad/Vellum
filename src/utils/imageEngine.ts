@@ -1,4 +1,40 @@
 import { PDFDocument } from 'pdf-lib'
+import JSZip from 'jszip'
+import DOMPurify from 'dompurify'
+
+export type ImageOutputFormat =
+  | 'image/png'
+  | 'image/jpeg'
+  | 'image/webp'
+  | 'image/avif'
+  | 'image/bmp'
+  | 'image/x-icon'
+
+export const ACCEPTED_IMAGE_EXTENSIONS =
+  'image/*,.heic,.heif,.tif,.tiff,.svg,.bmp,.avif,.gif,.webp,.png,.jpg,.jpeg'
+
+export function isSupportedImageFile(file: File): boolean {
+  if (file.type.startsWith('image/')) return true
+  const lower = file.name.toLowerCase()
+  return /\.(png|jpe?g|webp|gif|bmp|avif|svg|heic|heif|tiff?|ico)$/i.test(lower)
+}
+
+export function getExtensionForImageFormat(format: ImageOutputFormat): string {
+  switch (format) {
+    case 'image/png':
+      return 'png'
+    case 'image/jpeg':
+      return 'jpg'
+    case 'image/webp':
+      return 'webp'
+    case 'image/avif':
+      return 'avif'
+    case 'image/bmp':
+      return 'bmp'
+    case 'image/x-icon':
+      return 'ico'
+  }
+}
 
 export interface PassportPreset {
   id: string
@@ -111,9 +147,271 @@ export function loadImageElement(src: string): Promise<HTMLImageElement> {
     const img = new Image()
     img.crossOrigin = 'anonymous'
     img.onload = () => resolve(img)
-    img.onerror = reject
+    img.onerror = () => reject(new Error('Could not decode image file.'))
     img.src = src
   })
+}
+
+/**
+ * Decodes ANY image file (HEIC/HEIF, TIFF, SVG, PNG, JPG, WebP, BMP, AVIF, GIF)
+ * into a clean HTMLCanvasElement 100% locally in the browser.
+ */
+export async function decodeAnyImageToCanvas(
+  file: File,
+  options?: { svgScale?: number; maxDimension?: number },
+): Promise<HTMLCanvasElement> {
+  const lower = file.name.toLowerCase()
+  const maxDim = options?.maxDimension ?? 4096
+
+  // 1. HEIC / HEIF (iPhone photos)
+  if (lower.endsWith('.heic') || lower.endsWith('.heif') || file.type === 'image/heic' || file.type === 'image/heif') {
+    const heic2anyMod = await import('heic2any')
+    const heic2any = heic2anyMod.default
+    const converted = await heic2any({ blob: file, toType: 'image/png', quality: 0.95 })
+    const pngBlob = Array.isArray(converted) ? converted[0] : converted
+    const url = URL.createObjectURL(pngBlob)
+    try {
+      const img = await loadImageElement(url)
+      return drawScaledToCanvas(img, maxDim)
+    } finally {
+      URL.revokeObjectURL(url)
+    }
+  }
+
+  // 2. TIFF / TIF
+  if (lower.endsWith('.tif') || lower.endsWith('.tiff') || file.type === 'image/tiff') {
+    const UTIF = (await import('utif2')).default
+    const buf = await file.arrayBuffer()
+    const ifds = UTIF.decode(buf)
+    if (!ifds.length) throw new Error('No image frames found in TIFF file.')
+    UTIF.decodeImage(buf, ifds[0])
+    const rgba = UTIF.toRGBA8(ifds[0])
+    const w = ifds[0].width
+    const h = ifds[0].height
+    const rawCanvas = document.createElement('canvas')
+    rawCanvas.width = w
+    rawCanvas.height = h
+    const rawCtx = rawCanvas.getContext('2d')!
+    const imgData = rawCtx.createImageData(w, h)
+    imgData.data.set(rgba)
+    rawCtx.putImageData(imgData, 0, 0)
+    return clampCanvasSize(rawCanvas, maxDim)
+  }
+
+  // 3. SVG (sanitize with DOMPurify before rendering via Blob URL at requested scale)
+  if (lower.endsWith('.svg') || file.type === 'image/svg+xml') {
+    const rawText = await file.text()
+    const cleanSvg = DOMPurify.sanitize(rawText, {
+      USE_PROFILES: { svg: true, svgFilters: true },
+      FORBID_TAGS: ['foreignObject', 'script'],
+    })
+    const blob = new Blob([cleanSvg], { type: 'image/svg+xml;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    try {
+      const img = await loadImageElement(url)
+      const svgScale = options?.svgScale ?? 2
+      const baseW = img.naturalWidth || 512
+      const baseH = img.naturalHeight || 512
+      const targetW = Math.min(maxDim, Math.max(1, Math.round(baseW * svgScale)))
+      const targetH = Math.min(maxDim, Math.max(1, Math.round(baseH * svgScale)))
+      const canvas = document.createElement('canvas')
+      canvas.width = targetW
+      canvas.height = targetH
+      const ctx = canvas.getContext('2d')!
+      ctx.imageSmoothingEnabled = true
+      ctx.imageSmoothingQuality = 'high'
+      ctx.drawImage(img, 0, 0, targetW, targetH)
+      return canvas
+    } finally {
+      URL.revokeObjectURL(url)
+    }
+  }
+
+  // 4. Standard browser-supported images (PNG, JPEG, WebP, BMP, AVIF, GIF, ICO)
+  const url = URL.createObjectURL(file)
+  try {
+    const img = await loadImageElement(url)
+    return drawScaledToCanvas(img, maxDim)
+  } finally {
+    URL.revokeObjectURL(url)
+  }
+}
+
+function drawScaledToCanvas(img: HTMLImageElement, maxDim: number): HTMLCanvasElement {
+  const scale = Math.min(1, maxDim / Math.max(1, img.naturalWidth, img.naturalHeight))
+  const w = Math.max(1, Math.round(img.naturalWidth * scale))
+  const h = Math.max(1, Math.round(img.naturalHeight * scale))
+  const canvas = document.createElement('canvas')
+  canvas.width = w
+  canvas.height = h
+  const ctx = canvas.getContext('2d')!
+  ctx.imageSmoothingEnabled = true
+  ctx.imageSmoothingQuality = 'high'
+  ctx.drawImage(img, 0, 0, w, h)
+  return canvas
+}
+
+function clampCanvasSize(src: HTMLCanvasElement, maxDim: number): HTMLCanvasElement {
+  if (src.width <= maxDim && src.height <= maxDim) return src
+  const scale = maxDim / Math.max(src.width, src.height)
+  const out = document.createElement('canvas')
+  out.width = Math.max(1, Math.round(src.width * scale))
+  out.height = Math.max(1, Math.round(src.height * scale))
+  const ctx = out.getContext('2d')!
+  ctx.imageSmoothingEnabled = true
+  ctx.imageSmoothingQuality = 'high'
+  ctx.drawImage(src, 0, 0, out.width, out.height)
+  return out
+}
+
+/**
+ * Pure binary Windows 32-bit BGRA BMP encoder.
+ */
+export function encodeCanvasToBmpBlob(canvas: HTMLCanvasElement): Blob {
+  const w = canvas.width
+  const h = canvas.height
+  const ctx = canvas.getContext('2d')!
+  const rgba = ctx.getImageData(0, 0, w, h).data
+  const pixelBytes = w * h * 4
+  const fileSize = 54 + pixelBytes
+  const buf = new ArrayBuffer(fileSize)
+  const view = new DataView(buf)
+
+  // BITMAPFILEHEADER (14 bytes)
+  view.setUint8(0, 0x42) // 'B'
+  view.setUint8(1, 0x4d) // 'M'
+  view.setUint32(2, fileSize, true)
+  view.setUint32(10, 54, true)
+
+  // BITMAPINFOHEADER (40 bytes)
+  view.setUint32(14, 40, true)
+  view.setInt32(18, w, true)
+  view.setInt32(22, -h, true) // top-down DIB
+  view.setUint16(26, 1, true)
+  view.setUint16(28, 32, true)
+  view.setUint32(34, pixelBytes, true)
+
+  const out = new Uint8Array(buf, 54)
+  for (let i = 0; i < rgba.length; i += 4) {
+    out[i] = rgba[i + 2] // B
+    out[i + 1] = rgba[i + 1] // G
+    out[i + 2] = rgba[i] // R
+    out[i + 3] = rgba[i + 3] // A
+  }
+  return new Blob([buf], { type: 'image/bmp' })
+}
+
+/**
+ * Encodes a canvas into a multi-size Windows Favicon .ico (16x16, 32x32, 48x48 PNG frames).
+ */
+export async function encodeCanvasToIcoBlob(
+  canvas: HTMLCanvasElement,
+  sizes: number[] = [16, 32, 48],
+): Promise<Blob> {
+  const frames: { size: number; bytes: Uint8Array }[] = []
+  for (const sz of sizes) {
+    const c = document.createElement('canvas')
+    c.width = sz
+    c.height = sz
+    const ctx = c.getContext('2d')!
+    ctx.imageSmoothingEnabled = true
+    ctx.imageSmoothingQuality = 'high'
+    ctx.drawImage(canvas, 0, 0, sz, sz)
+    const blob = await new Promise<Blob>((resolve, reject) =>
+      c.toBlob((b) => (b ? resolve(b) : reject(new Error('Failed to encode ICO frame.'))), 'image/png'),
+    )
+    frames.push({ size: sz, bytes: new Uint8Array(await blob.arrayBuffer()) })
+  }
+
+  const headerSize = 6 + frames.length * 16
+  const totalSize = headerSize + frames.reduce((sum, f) => sum + f.bytes.byteLength, 0)
+  const buf = new ArrayBuffer(totalSize)
+  const view = new DataView(buf)
+  const out = new Uint8Array(buf)
+
+  // ICONDIR
+  view.setUint16(0, 0, true) // reserved
+  view.setUint16(2, 1, true) // type = ICO
+  view.setUint16(4, frames.length, true)
+
+  let offset = headerSize
+  frames.forEach((frame, idx) => {
+    const entryOffset = 6 + idx * 16
+    view.setUint8(entryOffset, frame.size >= 256 ? 0 : frame.size)
+    view.setUint8(entryOffset + 1, frame.size >= 256 ? 0 : frame.size)
+    view.setUint8(entryOffset + 2, 0)
+    view.setUint8(entryOffset + 3, 0)
+    view.setUint16(entryOffset + 4, 1, true)
+    view.setUint16(entryOffset + 6, 32, true)
+    view.setUint32(entryOffset + 8, frame.bytes.byteLength, true)
+    view.setUint32(entryOffset + 12, offset, true)
+    out.set(frame.bytes, offset)
+    offset += frame.bytes.byteLength
+  })
+
+  return new Blob([buf], { type: 'image/x-icon' })
+}
+
+/**
+ * Generates a complete Favicon & App Icon Pack ZIP (favicon.ico + 16/32/48/180/192/512 PNGs).
+ */
+export async function generateFaviconPackZip(canvas: HTMLCanvasElement): Promise<Blob> {
+  const zip = new JSZip()
+  const ico = await encodeCanvasToIcoBlob(canvas, [16, 32, 48])
+  zip.file('favicon.ico', ico)
+
+  const pngTargets = [
+    { name: 'favicon-16x16.png', size: 16 },
+    { name: 'favicon-32x32.png', size: 32 },
+    { name: 'favicon-48x48.png', size: 48 },
+    { name: 'apple-touch-icon.png', size: 180 },
+    { name: 'icon-192.png', size: 192 },
+    { name: 'icon-512.png', size: 512 },
+  ]
+
+  for (const t of pngTargets) {
+    const c = document.createElement('canvas')
+    c.width = t.size
+    c.height = t.size
+    const ctx = c.getContext('2d')!
+    ctx.imageSmoothingEnabled = true
+    ctx.imageSmoothingQuality = 'high'
+    ctx.drawImage(canvas, 0, 0, t.size, t.size)
+    const blob = await new Promise<Blob>((resolve, reject) =>
+      c.toBlob((b) => (b ? resolve(b) : reject(new Error('Failed to encode icon PNG.'))), 'image/png'),
+    )
+    zip.file(t.name, blob)
+  }
+
+  return zip.generateAsync({ type: 'blob' })
+}
+
+export async function encodeCanvasToFormatBlob(
+  canvas: HTMLCanvasElement,
+  format: ImageOutputFormat,
+  quality: number,
+): Promise<Blob> {
+  if (format === 'image/bmp') {
+    return encodeCanvasToBmpBlob(canvas)
+  }
+  if (format === 'image/x-icon') {
+    return encodeCanvasToIcoBlob(canvas, [16, 32, 48])
+  }
+  const blob = await new Promise<Blob | null>((resolve) =>
+    canvas.toBlob((b) => resolve(b), format, quality),
+  )
+  if (blob) return blob
+  // Fallback to WebP if browser doesn't support AVIF encoding
+  if (format === 'image/avif') {
+    return new Promise<Blob>((resolve, reject) =>
+      canvas.toBlob(
+        (b) => (b ? resolve(b) : reject(new Error('Failed to encode image.'))),
+        'image/webp',
+        quality,
+      ),
+    )
+  }
+  throw new Error(`Failed to encode image as ${format}.`)
 }
 
 /**
@@ -374,58 +672,56 @@ export async function generatePassportSheetPdfBytes(
 export async function convertImageFile(
   file: File,
   options: {
-    format: 'image/png' | 'image/jpeg' | 'image/webp'
+    format: ImageOutputFormat
     quality: number
     width?: number
     height?: number
     maintainAspect: boolean
     backgroundColor?: string
+    svgScale?: number
   },
 ): Promise<{ blob: Blob; width: number; height: number; previewUrl: string }> {
-  const url = URL.createObjectURL(file)
-  try {
-    const img = await loadImageElement(url)
-    let targetW = options.width || img.naturalWidth
-    let targetH = options.height || img.naturalHeight
+  const srcCanvas = await decodeAnyImageToCanvas(file, {
+    svgScale: options.svgScale ?? 2,
+    maxDimension: 4096,
+  })
+  let targetW = options.width || srcCanvas.width
+  let targetH = options.height || srcCanvas.height
 
-    if (options.maintainAspect) {
-      if (options.width && !options.height) {
-        targetH = Math.round((img.naturalHeight / img.naturalWidth) * options.width)
-      } else if (options.height && !options.width) {
-        targetW = Math.round((img.naturalWidth / img.naturalHeight) * options.height)
-      } else if (options.width && options.height) {
-        const ratio = Math.min(options.width / img.naturalWidth, options.height / img.naturalHeight)
-        targetW = Math.round(img.naturalWidth * ratio)
-        targetH = Math.round(img.naturalHeight * ratio)
-      }
+  if (options.maintainAspect) {
+    if (options.width && !options.height) {
+      targetH = Math.round((srcCanvas.height / srcCanvas.width) * options.width)
+    } else if (options.height && !options.width) {
+      targetW = Math.round((srcCanvas.width / srcCanvas.height) * options.height)
+    } else if (options.width && options.height) {
+      const ratio = Math.min(options.width / srcCanvas.width, options.height / srcCanvas.height)
+      targetW = Math.round(srcCanvas.width * ratio)
+      targetH = Math.round(srcCanvas.height * ratio)
     }
+  }
 
-    const canvas = document.createElement('canvas')
-    canvas.width = Math.max(1, targetW)
-    canvas.height = Math.max(1, targetH)
-    const ctx = canvas.getContext('2d')!
+  const canvas = document.createElement('canvas')
+  canvas.width = Math.max(1, targetW)
+  canvas.height = Math.max(1, targetH)
+  const ctx = canvas.getContext('2d')!
 
-    if (options.format === 'image/jpeg' || (options.backgroundColor && options.backgroundColor !== 'transparent')) {
-      ctx.fillStyle = options.backgroundColor && options.backgroundColor !== 'transparent'
+  if (
+    options.format === 'image/jpeg' ||
+    options.format === 'image/bmp' ||
+    (options.backgroundColor && options.backgroundColor !== 'transparent')
+  ) {
+    ctx.fillStyle =
+      options.backgroundColor && options.backgroundColor !== 'transparent'
         ? options.backgroundColor
         : '#ffffff'
-      ctx.fillRect(0, 0, canvas.width, canvas.height)
-    }
-
-    ctx.imageSmoothingEnabled = true
-    ctx.imageSmoothingQuality = 'high'
-    ctx.drawImage(img, 0, 0, canvas.width, canvas.height)
-
-    const blob = await new Promise<Blob>((resolve, reject) =>
-      canvas.toBlob(
-        (b) => (b ? resolve(b) : reject(new Error('Failed to encode converted image.'))),
-        options.format,
-        options.quality,
-      ),
-    )
-    const previewUrl = canvas.toDataURL(options.format, Math.min(0.85, options.quality))
-    return { blob, width: canvas.width, height: canvas.height, previewUrl }
-  } finally {
-    URL.revokeObjectURL(url)
+    ctx.fillRect(0, 0, canvas.width, canvas.height)
   }
+
+  ctx.imageSmoothingEnabled = true
+  ctx.imageSmoothingQuality = 'high'
+  ctx.drawImage(srcCanvas, 0, 0, canvas.width, canvas.height)
+
+  const blob = await encodeCanvasToFormatBlob(canvas, options.format, options.quality)
+  const previewUrl = canvas.toDataURL('image/png')
+  return { blob, width: canvas.width, height: canvas.height, previewUrl }
 }
