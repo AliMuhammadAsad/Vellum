@@ -17,6 +17,7 @@ next-env.d.ts
 
 # Personal planning & local notes
 ROADMAP.md
+.agents/
 
 # Editor & OS files
 .vscode/
