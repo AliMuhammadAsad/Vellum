@@ -1365,6 +1365,7 @@ export async function parseAndRenderPptxFile(file: File): Promise<ParsedVisualPp
     /^ppt\/media\/.+\.(png|jpe?g|webp|gif|bmp)$/i.test(p),
   )
   let mediaZipBlob: Blob | null = null
+  let packedMediaCount = 0
   if (mediaPaths.length) {
     const rawZip = new JSZip()
     const used = new Set<string>()
@@ -1381,6 +1382,7 @@ export async function parseAndRenderPptxFile(file: File): Promise<ParsedVisualPp
       if (budget.bytes + bytes.byteLength > MAX_PPTX_DECOMPRESSED) break
       budget.bytes += bytes.byteLength
       rawZip.file(safeName, bytes)
+      packedMediaCount++
     }
     mediaZipBlob = await rawZip.generateAsync({ type: 'blob' })
   }
@@ -1394,7 +1396,7 @@ export async function parseAndRenderPptxFile(file: File): Promise<ParsedVisualPp
     slides,
     slidesZipBlob,
     mediaZipBlob,
-    mediaCount: mediaPaths.length,
+    mediaCount: packedMediaCount,
   }
 }
 
