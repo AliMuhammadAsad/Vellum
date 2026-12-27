@@ -3,40 +3,49 @@
 import React, { useCallback, useEffect, useState } from 'react'
 import { motion } from 'framer-motion'
 import {
+  ArrowUpDown,
   Download,
   Eye,
   FileSpreadsheet,
   FileText,
   Images,
   Loader2,
+  Plus,
   Presentation,
+  Search,
   SlidersHorizontal,
   Table as TableIcon,
+  Trash2,
   X,
 } from 'lucide-react'
 import { DropZone } from '../components/DropZone'
 import { PdfPreviewModal } from '../components/PdfPreviewModal'
 import type { HandoffPayload, StudioToolId } from '../types/studio'
-import { escapeHtml, htmlToVectorPdfBytes, markdownToHtml } from '../utils/docEngine'
+import { escapeHtml } from '../utils/docEngine'
 import { downloadBlob, downloadText, readFileAsText, stripExtension } from '../utils/formatters'
-import { hasNonLatinPdfChars } from '../utils/pdfEngine'
 import { generateSampleXlsxFile } from '../utils/sampleGenerator'
 import {
   buildXlsxBlob,
   extractTableRowsFromPdf,
   parseCsvText,
-  parsePptxFile,
   parseXlsxFile,
-  pptxToMarkdown,
   rowsToCsv,
   rowsToHtmlTable,
   rowsToJson,
   rowsToMarkdownTable,
   rowsToPdfBytes,
-  type ParsedPptx,
+  sheetsToPdfBytes,
   type SpreadsheetSheet,
   type TablePdfOptions,
 } from '../utils/officeEngine'
+import {
+  parseAndRenderPptxFile,
+  visualPptxToDocxBlob,
+  visualPptxToHtml,
+  visualPptxToMarkdown,
+  visualPptxToPdfBytes,
+  type ParsedVisualPptx,
+} from '../utils/pptxRenderer'
 
 interface OfficeStudioProps {
   handoff?: HandoffPayload | null
@@ -71,13 +80,16 @@ export const OfficeStudio: React.FC<OfficeStudioProps> = ({
   const [colWeights, setColWeights] = useState<number[]>([])
   const [sheetOutputName, setSheetOutputName] = useState('')
   const [editingCell, setEditingCell] = useState<{ r: number; c: number; value: string } | null>(null)
+  const [tableFilter, setTableFilter] = useState('')
+  const [sortSpec, setSortSpec] = useState<{ col: number; dir: 'asc' | 'desc' } | null>(null)
+  const [exportAllSheetsPdf, setExportAllSheetsPdf] = useState(false)
 
   // PDF to Excel state
   const [pdfFileName, setPdfFileName] = useState('')
   const [pdfRows, setPdfRows] = useState<string[][]>([])
 
   // PowerPoint state
-  const [pptx, setPptx] = useState<ParsedPptx | null>(null)
+  const [pptx, setPptx] = useState<ParsedVisualPptx | null>(null)
 
   // PDF Preview modal state
   const [previewPdfBytes, setPreviewPdfBytes] = useState<Uint8Array | null>(null)
@@ -118,13 +130,13 @@ export const OfficeStudio: React.FC<OfficeStudioProps> = ({
     async (file: File) => {
       setBusy(true)
       try {
-        const parsed = await parsePptxFile(file)
+        const parsed = await parseAndRenderPptxFile(file)
         setPptx(parsed)
         setMode('pptx')
         notify(
           'success',
-          `Loaded ${file.name}`,
-          `${parsed.slides.length} slide(s) and ${parsed.mediaImages.length} image(s) extracted.`,
+          `Rendered ${parsed.slides.length} slide(s) from ${file.name}`,
+          `${parsed.mediaCount} embedded image(s) detected.`,
         )
       } catch (e) {
         notify('error', 'Could not open PowerPoint', String(e))
@@ -186,6 +198,78 @@ export const OfficeStudio: React.FC<OfficeStudioProps> = ({
     setEditingCell(null)
   }
 
+  const addRow = () => {
+    setSheets((prev) =>
+      prev.map((sheet, idx) => {
+        if (idx !== activeSheetIdx) return sheet
+        const colCnt = Math.max(...sheet.rows.map((r) => r.length), 1)
+        return { ...sheet, rows: [...sheet.rows, Array(colCnt).fill('')] }
+      }),
+    )
+  }
+
+  const deleteRow = (rowIdx: number) => {
+    setSheets((prev) =>
+      prev.map((sheet, idx) =>
+        idx === activeSheetIdx ? { ...sheet, rows: sheet.rows.filter((_, i) => i !== rowIdx) } : sheet,
+      ),
+    )
+  }
+
+  const addColumn = () => {
+    setSheets((prev) =>
+      prev.map((sheet, idx) => {
+        if (idx !== activeSheetIdx) return sheet
+        const colNum = (sheet.rows[0]?.length || 0) + 1
+        return {
+          ...sheet,
+          rows: sheet.rows.map((r, rIdx) => [...r, rIdx === 0 ? `Col ${colNum}` : '']),
+        }
+      }),
+    )
+    setIncludedCols((prev) => [...prev, true])
+    setColWeights((prev) => [...prev, 1])
+  }
+
+  const deleteColumn = (colIdx: number) => {
+    setSheets((prev) =>
+      prev.map((sheet, idx) => {
+        if (idx !== activeSheetIdx) return sheet
+        if ((sheet.rows[0]?.length || 0) <= 1) return sheet
+        return {
+          ...sheet,
+          rows: sheet.rows.map((r) => r.filter((_, c) => c !== colIdx)),
+        }
+      }),
+    )
+    setIncludedCols((prev) => prev.filter((_, c) => c !== colIdx))
+    setColWeights((prev) => prev.filter((_, c) => c !== colIdx))
+  }
+
+  const toggleSortColumn = (colIdx: number) => {
+    const nextDir: 'asc' | 'desc' =
+      sortSpec?.col === colIdx && sortSpec.dir === 'asc' ? 'desc' : 'asc'
+    setSortSpec({ col: colIdx, dir: nextDir })
+    setSheets((prev) =>
+      prev.map((sheet, idx) => {
+        if (idx !== activeSheetIdx || sheet.rows.length < 2) return sheet
+        const [header, ...body] = sheet.rows
+        const sorted = [...body].sort((a, b) => {
+          const va = (a[colIdx] ?? '').trim()
+          const vb = (b[colIdx] ?? '').trim()
+          const na = Number(va.replace(/[$,%]/g, ''))
+          const nb = Number(vb.replace(/[$,%]/g, ''))
+          const cmp =
+            !isNaN(na) && !isNaN(nb) && va !== '' && vb !== ''
+              ? na - nb
+              : va.localeCompare(vb, undefined, { numeric: true, sensitivity: 'base' })
+          return nextDir === 'asc' ? cmp : -cmp
+        })
+        return { ...sheet, rows: [header, ...sorted] }
+      }),
+    )
+  }
+
   const exportSheetAs = async (
     rows: string[][],
     baseName: string,
@@ -210,14 +294,7 @@ export const OfficeStudio: React.FC<OfficeStudioProps> = ({
         const html = `<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtml(base)}</title><style>body{font-family:system-ui,sans-serif;padding:24px}table{border-collapse:collapse;width:100%}th,td{border:1px solid #cbd5e1;padding:8px;text-align:left}th{background:#f1f5f9}</style></head><body>${rowsToHtmlTable(rows, base)}</body></html>`
         downloadText(html, `${base}.html`, 'text/html;charset=utf-8')
       } else if (target === 'pdf') {
-        if (rows.some((r) => r.some((cell) => hasNonLatinPdfChars(cell)))) {
-          notify(
-            'info',
-            'Non-Latin characters detected',
-            'Standard PDF fonts only support Latin scripts and €. Non-Latin cells may appear blank.',
-          )
-        }
-        const bytes = await rowsToPdfBytes(rows, {
+        const pdfOpts: TablePdfOptions = {
           title: base,
           pageSize: pdfPageSize,
           orientation: pdfOrientation,
@@ -229,7 +306,11 @@ export const OfficeStudio: React.FC<OfficeStudioProps> = ({
           zebraStriping: pdfZebra,
           repeatHeader: pdfRepeatHeader,
           showPageNumbers: pdfPageNums,
-        })
+        }
+        const bytes =
+          mode === 'sheets' && exportAllSheetsPdf && sheets.length > 1
+            ? await sheetsToPdfBytes(sheets, pdfOpts)
+            : await rowsToPdfBytes(rows, pdfOpts)
         downloadBlob(new Blob([bytes.slice()], { type: 'application/pdf' }), `${base}.pdf`)
       }
       notify('success', `Exported as .${target.toUpperCase()}`)
@@ -244,7 +325,7 @@ export const OfficeStudio: React.FC<OfficeStudioProps> = ({
     setBusy(true)
     try {
       const base = stripExtension(baseName || 'spreadsheet')
-      const bytes = await rowsToPdfBytes(rows, {
+      const pdfOpts: TablePdfOptions = {
         title: base,
         pageSize: pdfPageSize,
         orientation: pdfOrientation,
@@ -256,7 +337,11 @@ export const OfficeStudio: React.FC<OfficeStudioProps> = ({
         zebraStriping: pdfZebra,
         repeatHeader: pdfRepeatHeader,
         showPageNumbers: pdfPageNums,
-      })
+      }
+      const bytes =
+        mode === 'sheets' && exportAllSheetsPdf && sheets.length > 1
+          ? await sheetsToPdfBytes(sheets, pdfOpts)
+          : await rowsToPdfBytes(rows, pdfOpts)
       setPreviewPdfBytes(bytes)
       setPreviewPdfName(`${base}.pdf`)
     } catch (e) {
@@ -271,7 +356,7 @@ export const OfficeStudio: React.FC<OfficeStudioProps> = ({
     setBusy(true)
     try {
       const base = stripExtension(pptx.fileName)
-      const bytes = await htmlToVectorPdfBytes(markdownToHtml(pptxToMarkdown(pptx)))
+      const bytes = await visualPptxToPdfBytes(pptx)
       setPreviewPdfBytes(bytes)
       setPreviewPdfName(`${base}.pdf`)
     } catch (e) {
@@ -281,12 +366,12 @@ export const OfficeStudio: React.FC<OfficeStudioProps> = ({
     }
   }
 
-  const exportPptxAs = async (target: 'pdf' | 'md' | 'txt') => {
+  const exportPptxAs = async (target: 'pdf' | 'docx' | 'md' | 'txt') => {
     if (!pptx) return
     setBusy(true)
     const base = stripExtension(pptx.fileName)
     try {
-      const md = pptxToMarkdown(pptx)
+      const md = visualPptxToMarkdown(pptx)
       if (target === 'md') {
         downloadText(md, `${base}.md`, 'text/markdown;charset=utf-8')
       } else if (target === 'txt') {
@@ -294,8 +379,11 @@ export const OfficeStudio: React.FC<OfficeStudioProps> = ({
           .map((s) => `Slide ${s.slideNumber}: ${s.title}\n${s.lines.join('\n')}`)
           .join('\n\n')
         downloadText(txt, `${base}.txt`)
+      } else if (target === 'docx') {
+        const blob = await visualPptxToDocxBlob(pptx)
+        downloadBlob(blob, `${base}.docx`)
       } else {
-        const bytes = await htmlToVectorPdfBytes(markdownToHtml(md))
+        const bytes = await visualPptxToPdfBytes(pptx)
         downloadBlob(new Blob([bytes.slice()], { type: 'application/pdf' }), `${base}.pdf`)
       }
       notify('success', `Exported presentation as .${target.toUpperCase()}`)
@@ -580,6 +668,17 @@ export const OfficeStudio: React.FC<OfficeStudioProps> = ({
                       />
                       Page Numbers
                     </label>
+                    {sheets.length > 1 && (
+                      <label className="flex items-center gap-1.5 font-semibold text-indigo-700 dark:text-indigo-300">
+                        <input
+                          type="checkbox"
+                          checked={exportAllSheetsPdf}
+                          onChange={(e) => setExportAllSheetsPdf(e.target.checked)}
+                          className="accent-indigo-600"
+                        />
+                        Export All {sheets.length} Sheets into One PDF
+                      </label>
+                    )}
                   </div>
 
                   {/* Per-column visibility & custom width sliders */}
@@ -637,6 +736,34 @@ export const OfficeStudio: React.FC<OfficeStudioProps> = ({
                 </div>
               )}
 
+              {/* Table Row/Column & Filter Toolbar */}
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="relative flex-1 sm:max-w-xs">
+                  <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                  <input
+                    dir="auto"
+                    value={tableFilter}
+                    onChange={(e) => setTableFilter(e.target.value)}
+                    placeholder="Filter rows..."
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 py-1.5 pl-8 pr-3 text-xs dark:border-slate-700 dark:bg-slate-800"
+                  />
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    onClick={addRow}
+                    className="flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                  >
+                    <Plus className="h-3.5 w-3.5" /> Row
+                  </button>
+                  <button
+                    onClick={addColumn}
+                    className="flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                  >
+                    <Plus className="h-3.5 w-3.5" /> Column
+                  </button>
+                </div>
+              </div>
+
               <div className="max-h-[460px] overflow-auto rounded-xl border border-slate-200 dark:border-slate-800">
                 <table className="w-full border-collapse text-left text-xs">
                   <thead className="sticky top-0 bg-slate-100 dark:bg-slate-800">
@@ -646,13 +773,15 @@ export const OfficeStudio: React.FC<OfficeStudioProps> = ({
                         return (
                           <th
                             key={i}
+                            dir="auto"
                             onDoubleClick={() => setEditingCell({ r: 0, c: i, value: cell ?? '' })}
                             title="Double-click to edit header"
-                            className="cursor-text border-b border-r border-slate-200 px-3 py-2 font-bold dark:border-slate-700"
+                            className="group cursor-text border-b border-r border-slate-200 px-3 py-2 font-bold dark:border-slate-700"
                           >
                             {isEd ? (
                               <input
                                 autoFocus
+                                dir="auto"
                                 value={editingCell.value}
                                 onChange={(e) =>
                                   setEditingCell((prev) => (prev ? { ...prev, value: e.target.value } : null))
@@ -665,23 +794,61 @@ export const OfficeStudio: React.FC<OfficeStudioProps> = ({
                                 className="w-full min-w-[70px] rounded bg-white px-1.5 py-0.5 text-xs font-bold text-slate-900 outline-none ring-2 ring-indigo-500 dark:bg-slate-900 dark:text-white"
                               />
                             ) : (
-                              cell || `Col ${i + 1}`
+                              <div className="flex items-center justify-between gap-1.5">
+                                <span className="truncate">{cell || `Col ${i + 1}`}</span>
+                                <span className="flex shrink-0 items-center gap-0.5">
+                                  <button
+                                    onClick={(e) => {
+                                      e.stopPropagation()
+                                      toggleSortColumn(i)
+                                    }}
+                                    title="Sort column A-Z / Z-A"
+                                    className={`rounded p-0.5 hover:bg-slate-200 dark:hover:bg-slate-700 ${
+                                      sortSpec?.col === i ? 'text-indigo-600 dark:text-indigo-400' : 'text-slate-400'
+                                    }`}
+                                  >
+                                    <ArrowUpDown className="h-3 w-3" />
+                                  </button>
+                                  {(activeSheet.rows[0]?.length || 0) > 1 && (
+                                    <button
+                                      onClick={(e) => {
+                                        e.stopPropagation()
+                                        deleteColumn(i)
+                                      }}
+                                      title="Delete column"
+                                      className="rounded p-0.5 text-slate-400 opacity-0 hover:bg-rose-100 hover:text-rose-600 group-hover:opacity-100 dark:hover:bg-rose-950/60"
+                                    >
+                                      <X className="h-3 w-3" />
+                                    </button>
+                                  )}
+                                </span>
+                              </div>
                             )}
                           </th>
                         )
                       })}
+                      <th className="w-8 border-b border-slate-200 px-1 py-2 dark:border-slate-700" />
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                    {activeSheet.rows.slice(1, 200).map((row, rIdx) => {
-                      const actualRowIdx = rIdx + 1
+                    {activeSheet.rows
+                      .slice(1)
+                      .map((row, idx) => ({ row, actualRowIdx: idx + 1 }))
+                      .filter(({ row }) => {
+                        const q = tableFilter.trim().toLowerCase()
+                        if (!q) return true
+                        return row.some((c) => String(c ?? '').toLowerCase().includes(q))
+                      })
+                      .slice(0, 200)
+                      .map(({ row, actualRowIdx }) => {
                       return (
-                        <tr key={rIdx} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                        <tr key={actualRowIdx} className="group hover:bg-slate-50 dark:hover:bg-slate-800/40">
                           {(activeSheet.rows[0] || row).map((_, cIdx) => {
                             const isEd = editingCell?.r === actualRowIdx && editingCell?.c === cIdx
                             return (
                               <td
                                 key={cIdx}
+                                dir="auto"
                                 onDoubleClick={() =>
                                   setEditingCell({ r: actualRowIdx, c: cIdx, value: row[cIdx] ?? '' })
                                 }
@@ -691,6 +858,7 @@ export const OfficeStudio: React.FC<OfficeStudioProps> = ({
                                 {isEd ? (
                                   <input
                                     autoFocus
+                                    dir="auto"
                                     value={editingCell.value}
                                     onChange={(e) =>
                                       setEditingCell((prev) =>
@@ -710,6 +878,15 @@ export const OfficeStudio: React.FC<OfficeStudioProps> = ({
                               </td>
                             )
                           })}
+                          <td className="px-1 py-1 text-center">
+                            <button
+                              onClick={() => deleteRow(actualRowIdx)}
+                              title="Delete row"
+                              className="rounded p-1 text-slate-400 opacity-0 hover:bg-rose-50 hover:text-rose-600 group-hover:opacity-100 dark:hover:bg-rose-950/50 dark:hover:text-rose-400"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                            </button>
+                          </td>
                         </tr>
                       )
                     })}
@@ -804,9 +981,9 @@ export const OfficeStudio: React.FC<OfficeStudioProps> = ({
             title={
               pptx
                 ? `Loaded: ${pptx.fileName} (${pptx.slides.length} slides)`
-                : 'Drop a PowerPoint (.pptx) file to convert to PDF, Markdown, or extract slide images'
+                : 'Drop a PowerPoint (.pptx) file to view slides & convert to PDF, Word, or Slide Images'
             }
-            subtitle="Extracts slide outlines, text, and embedded media images 100% locally."
+            subtitle="Renders full visual slides (1 slide per PDF page at exact aspect ratio), exports Word (.docx), Slide PNGs, or Markdown locally."
           />
 
           {pptx && (
@@ -815,14 +992,25 @@ export const OfficeStudio: React.FC<OfficeStudioProps> = ({
                 <div>
                   <h3 className="font-display text-sm font-bold">{pptx.fileName}</h3>
                   <p className="text-xs text-slate-500">
-                    {pptx.slides.length} slide(s) • {pptx.mediaImages.length} embedded image(s)
+                    {pptx.slides.length} rendered slide(s) • {Math.round(pptx.slideWidthPt)} × {Math.round(pptx.slideHeightPt)} pt • {pptx.mediaCount} embedded photo(s)
                   </p>
                 </div>
                 <div className="flex flex-wrap gap-2 text-xs">
                   <button
                     onClick={() =>
+                      onNavigate('word-studio', {
+                        html: visualPptxToHtml(pptx),
+                        fileName: `${stripExtension(pptx.fileName)}.docx`,
+                      })
+                    }
+                    className="flex items-center gap-1 rounded-xl bg-blue-50 px-3 py-2 font-semibold text-blue-700 hover:bg-blue-100 dark:bg-blue-950/60 dark:text-blue-300 dark:hover:bg-blue-900/60"
+                  >
+                    <FileText className="h-3.5 w-3.5" /> Open in Word
+                  </button>
+                  <button
+                    onClick={() =>
                       onNavigate('markdown-studio', {
-                        markdown: pptxToMarkdown(pptx),
+                        markdown: visualPptxToMarkdown(pptx),
                         fileName: `${stripExtension(pptx.fileName)}.md`,
                       })
                     }
@@ -830,14 +1018,22 @@ export const OfficeStudio: React.FC<OfficeStudioProps> = ({
                   >
                     <FileText className="h-3.5 w-3.5" /> Open in Markdown
                   </button>
+                  <button
+                    onClick={() =>
+                      downloadBlob(pptx.slidesZipBlob, `${stripExtension(pptx.fileName)}_slides.zip`)
+                    }
+                    className="flex items-center gap-1 rounded-xl border border-slate-200 px-3 py-2 font-semibold hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
+                  >
+                    <Images className="h-3.5 w-3.5" /> Slide PNGs (ZIP)
+                  </button>
                   {pptx.mediaZipBlob && (
                     <button
                       onClick={() =>
-                        downloadBlob(pptx.mediaZipBlob!, `${stripExtension(pptx.fileName)}_images.zip`)
+                        downloadBlob(pptx.mediaZipBlob!, `${stripExtension(pptx.fileName)}_media.zip`)
                       }
                       className="flex items-center gap-1 rounded-xl border border-slate-200 px-3 py-2 font-semibold hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
                     >
-                      <Images className="h-3.5 w-3.5" /> Slide Images (ZIP)
+                      <Images className="h-3.5 w-3.5" /> Raw Photos (ZIP)
                     </button>
                   )}
                   <button
@@ -846,11 +1042,17 @@ export const OfficeStudio: React.FC<OfficeStudioProps> = ({
                   >
                     <Eye className="h-3.5 w-3.5" /> Preview PDF
                   </button>
-                  {(['pdf', 'md', 'txt'] as const).map((fmt) => (
+                  {(['pdf', 'docx', 'md', 'txt'] as const).map((fmt) => (
                     <button
                       key={fmt}
                       onClick={() => void exportPptxAs(fmt)}
-                      className="flex items-center gap-1 rounded-xl bg-indigo-600 px-3.5 py-2 font-semibold text-white hover:bg-indigo-500"
+                      className={`flex items-center gap-1 rounded-xl px-3.5 py-2 font-semibold text-white ${
+                        fmt === 'pdf'
+                          ? 'bg-rose-600 hover:bg-rose-500'
+                          : fmt === 'docx'
+                            ? 'bg-blue-600 hover:bg-blue-500'
+                            : 'bg-indigo-600 hover:bg-indigo-500'
+                      }`}
                     >
                       <Download className="h-3.5 w-3.5" /> .{fmt.toUpperCase()}
                     </button>
@@ -864,23 +1066,41 @@ export const OfficeStudio: React.FC<OfficeStudioProps> = ({
                 </div>
               </div>
 
-              <div className="grid gap-3 md:grid-cols-2">
+              {/* Visual Slide Deck Grid */}
+              <div className="grid gap-4 md:grid-cols-2">
                 {pptx.slides.map((slide) => (
                   <div
                     key={slide.slideNumber}
-                    className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs dark:border-slate-800 dark:bg-slate-900"
+                    className="group overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs transition hover:border-indigo-300 dark:border-slate-800 dark:bg-slate-900 dark:hover:border-indigo-700"
                   >
-                    <span className="text-[10px] font-bold uppercase tracking-wider text-indigo-500">
-                      Slide {slide.slideNumber}
-                    </span>
-                    <h4 className="mt-0.5 font-display text-sm font-bold">{slide.title}</h4>
-                    {slide.lines.length > 0 && (
-                      <ul className="mt-2 list-disc space-y-1 pl-4 text-xs text-slate-600 dark:text-slate-300">
-                        {slide.lines.map((line, i) => (
-                          <li key={i}>{line}</li>
-                        ))}
-                      </ul>
-                    )}
+                    <div className="relative bg-slate-100 dark:bg-slate-950">
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img
+                        src={slide.dataUrl}
+                        alt={`Slide ${slide.slideNumber}: ${slide.title}`}
+                        className="block w-full object-contain"
+                      />
+                      <span className="absolute left-2.5 top-2.5 rounded-full bg-slate-900/75 px-2.5 py-0.5 text-[10px] font-bold text-white backdrop-blur-xs">
+                        Slide {slide.slideNumber}
+                      </span>
+                      <button
+                        onClick={() =>
+                          downloadBlob(
+                            slide.blob,
+                            `${stripExtension(pptx.fileName)}_slide_${String(slide.slideNumber).padStart(2, '0')}.png`,
+                          )
+                        }
+                        title="Download this slide as PNG"
+                        className="absolute right-2.5 top-2.5 flex items-center gap-1 rounded-full bg-slate-900/75 px-2.5 py-1 text-[10px] font-semibold text-white opacity-0 backdrop-blur-xs transition hover:bg-indigo-600 group-hover:opacity-100"
+                      >
+                        <Download className="h-3 w-3" /> PNG
+                      </button>
+                    </div>
+                    <div className="border-t border-slate-100 px-3.5 py-2.5 dark:border-slate-800">
+                      <h4 className="truncate font-display text-xs font-bold text-slate-800 dark:text-slate-100">
+                        {slide.title}
+                      </h4>
+                    </div>
                   </div>
                 ))}
               </div>

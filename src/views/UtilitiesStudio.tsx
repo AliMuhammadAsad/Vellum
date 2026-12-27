@@ -443,12 +443,29 @@ export const UtilitiesStudio: React.FC<UtilitiesStudioProps> = ({
     return { added, removed }
   }, [diffParts, diffMode])
 
+  const isFilesGroup =
+    activeTool === 'office-studio' ||
+    activeTool === 'archive-studio' ||
+    activeTool === 'ebook-studio' ||
+    activeTool === 'font-studio'
+
+  const visibleTabs = isFilesGroup
+    ? UTIL_TABS.filter((t) =>
+        t.id === 'office-studio' ||
+        t.id === 'archive-studio' ||
+        t.id === 'ebook-studio' ||
+        t.id === 'font-studio',
+      )
+    : UTIL_TABS.filter(
+        (t) => t.id === 'ocr-studio' || t.id === 'qr-studio' || t.id === 'diff-studio',
+      )
+
   return (
     <div className="mx-auto max-w-7xl px-4 pb-16 pt-6 sm:px-6">
       {/* Apple-style gliding sub-pills */}
       <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
         <div className="inline-flex flex-wrap items-center gap-0.5 rounded-full border border-slate-200/90 bg-slate-100/85 p-1 shadow-inner dark:border-slate-800 dark:bg-slate-900/90">
-          {UTIL_TABS.map((tab) => {
+          {visibleTabs.map((tab) => {
             const Icon = tab.icon
             const active = activeTool === tab.id
             return (
@@ -476,6 +493,14 @@ export const UtilitiesStudio: React.FC<UtilitiesStudioProps> = ({
               </button>
             )
           })}
+          {isFilesGroup && (
+            <button
+              onClick={() => onChangeTool('converter-hub')}
+              className="relative flex items-center gap-1.5 whitespace-nowrap rounded-full px-4 py-2 text-xs font-semibold text-slate-600 transition-colors hover:text-slate-900 dark:text-slate-300 dark:hover:text-white"
+            >
+              <span>Doc Converter</span>
+            </button>
+          )}
         </div>
       </div>
 

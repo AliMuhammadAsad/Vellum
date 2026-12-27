@@ -46,6 +46,7 @@ function getTargetStudioForEntry(name: string): { tool: StudioToolId; label: str
   if (/\.(xlsx|csv|tsv|pptx)$/i.test(lower)) return { tool: 'office-studio', label: 'Office' }
   if (/\.(epub|fb2|mobi|azw3)$/i.test(lower)) return { tool: 'ebook-studio', label: 'Ebook' }
   if (/\.(ttf|otf|woff)$/i.test(lower)) return { tool: 'font-studio', label: 'Font' }
+  if (/\.(mp3|wav|ogg|flac|m4a|aac|opus|mp4|mov)$/i.test(lower)) return { tool: 'audio-studio', label: 'Audio' }
   if (/\.(png|jpe?g|webp|heic|heif|tiff?|svg|bmp|avif|gif)$/i.test(lower)) {
     return { tool: 'photo-studio', label: 'Photo' }
   }

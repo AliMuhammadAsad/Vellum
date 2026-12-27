@@ -5,6 +5,7 @@ import { motion } from 'framer-motion'
 import {
   Archive,
   ArrowRight,
+  AudioLines,
   BookOpen,
   Code2,
   Combine,
@@ -61,6 +62,7 @@ const TOOL_ICON: Record<StudioToolId, React.ComponentType<{ className?: string }
   'ebook-studio': BookOpen,
   'font-studio': Type,
   'office-studio': FileSpreadsheet,
+  'audio-studio': AudioLines,
 }
 
 const CATEGORY_STYLE: Record<
@@ -91,6 +93,12 @@ const CATEGORY_STYLE: Record<
     label: 'Photo & Passport',
     hoverBorder: 'hover:border-emerald-300 dark:hover:border-emerald-700/70',
   },
+  audio: {
+    iconBg: 'bg-sky-500/10 text-sky-600 dark:bg-sky-500/15 dark:text-sky-400',
+    badge: 'bg-sky-50 text-sky-700 dark:bg-sky-950/60 dark:text-sky-300',
+    label: 'Audio Studio',
+    hoverBorder: 'hover:border-sky-300 dark:hover:border-sky-700/70',
+  },
   convert: {
     iconBg: 'bg-amber-500/10 text-amber-600 dark:bg-amber-500/15 dark:text-amber-400',
     badge: 'bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300',
@@ -111,6 +119,7 @@ const FILTER_TABS: { id: 'all' | ToolCategory; label: string }[] = [
   { id: 'word', label: 'Word Studio' },
   { id: 'markdown', label: 'Markdown' },
   { id: 'photo', label: 'Photo & Passport' },
+  { id: 'audio', label: 'Audio Studio' },
   { id: 'convert', label: 'Converters' },
   { id: 'utilities', label: 'Archives, Ebook, Font & Extras' },
 ]
@@ -133,6 +142,14 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate, onOpenSearch }) 
     const isArchive = /\.(zip|tar|gz|tgz)$/i.test(name)
     const isEpub = /\.(epub|fb2|mobi|azw3)$/i.test(name)
     const isFont = /\.(ttf|otf|woff)$/i.test(name)
+    const isAudioOrVideo =
+      first.type.startsWith('audio/') ||
+      first.type.startsWith('video/') ||
+      /\.(mp3|wav|ogg|flac|m4a|aac|opus|mp4|mov|mkv)$/i.test(name)
+
+    if (isAudioOrVideo) {
+      return [{ label: 'Open in Audio Studio (Edit, Trim & Convert)', tool: 'audio-studio' as StudioToolId, payload: { file: first } }]
+    }
     const isImg =
       first.type.startsWith('image/') ||
       /\.(heic|heif|tiff?|svg|bmp|avif|gif|png|jpe?g|webp)$/i.test(name)

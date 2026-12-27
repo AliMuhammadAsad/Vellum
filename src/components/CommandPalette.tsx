@@ -15,6 +15,7 @@ const CAT_BADGE: Record<string, string> = {
   word: 'bg-blue-100 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300',
   markdown: 'bg-violet-100 text-violet-700 dark:bg-violet-950/60 dark:text-violet-300',
   photo: 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300',
+  audio: 'bg-sky-100 text-sky-700 dark:bg-sky-950/60 dark:text-sky-300',
   convert: 'bg-amber-100 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300',
   utilities: 'bg-indigo-100 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300',
 }

@@ -39,6 +39,7 @@ import {
   Quote,
   Redo2,
   Replace,
+  SlidersHorizontal,
   Strikethrough,
   Table as TableIcon,
   Underline as UnderlineIcon,
@@ -46,6 +47,7 @@ import {
   X,
 } from 'lucide-react'
 import { SmoothColorPicker } from '../components/SmoothColorPicker'
+import { PdfPageSetupBar } from '../components/PdfPageSetupBar'
 import { PdfPreviewModal } from '../components/PdfPreviewModal'
 import type { HandoffPayload, StudioToolId } from '../types/studio'
 import {
@@ -59,6 +61,7 @@ import {
   pdfToHtml,
   rtfToHtml,
   sanitizeHtml,
+  type PdfPageSetupOptions,
 } from '../utils/docEngine'
 import {
   downloadBlob,
@@ -134,6 +137,13 @@ export const WordStudio: React.FC<WordStudioProps> = ({
   const [zoom, setZoom] = useState(100)
   const [busy, setBusy] = useState(false)
   const [showFind, setShowFind] = useState(false)
+  const [showPageSetup, setShowPageSetup] = useState(false)
+  const [pdfPageSetup, setPdfPageSetup] = useState<PdfPageSetupOptions>({
+    pageSize: 'A4',
+    orientation: 'portrait',
+    marginPt: 54,
+    showPageNumbers: true,
+  })
   const [findText, setFindText] = useState('')
   const [replaceText, setReplaceText] = useState('')
   const [previewPdfBytes, setPreviewPdfBytes] = useState<Uint8Array | null>(null)
@@ -247,7 +257,7 @@ export const WordStudio: React.FC<WordStudioProps> = ({
     if (!editor) return
     setBusy(true)
     try {
-      const bytes = await htmlToVectorPdfBytes(editor.getHTML())
+      const bytes = await htmlToVectorPdfBytes(editor.getHTML(), pdfPageSetup)
       downloadBlob(
         new Blob([bytes.slice()], { type: 'application/pdf' }),
         `${docTitle || 'document'}.pdf`,
@@ -264,7 +274,7 @@ export const WordStudio: React.FC<WordStudioProps> = ({
     if (!editor) return
     setBusy(true)
     try {
-      const bytes = await htmlToVectorPdfBytes(editor.getHTML())
+      const bytes = await htmlToVectorPdfBytes(editor.getHTML(), pdfPageSetup)
       setPreviewPdfBytes(bytes)
     } catch (e) {
       notify('error', 'PDF preview failed', String(e))
@@ -456,6 +466,16 @@ export const WordStudio: React.FC<WordStudioProps> = ({
             .MD
           </button>
           <button
+            onClick={() => setShowPageSetup((s) => !s)}
+            className={`flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold ${
+              showPageSetup
+                ? 'border-indigo-400 bg-indigo-50 text-indigo-700 dark:border-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-300'
+                : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700'
+            }`}
+          >
+            <SlidersHorizontal className="h-3.5 w-3.5" /> PDF Setup
+          </button>
+          <button
             onClick={previewPdf}
             className="flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-100 dark:border-rose-900 dark:bg-rose-950/50 dark:text-rose-300 dark:hover:bg-rose-900/60"
           >
@@ -475,6 +495,9 @@ export const WordStudio: React.FC<WordStudioProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Optional PDF Page Setup Bar */}
+      {showPageSetup && <PdfPageSetupBar value={pdfPageSetup} onChange={setPdfPageSetup} />}
 
       {/* Optional Find & Replace Bar */}
       {showFind && (
@@ -670,6 +693,7 @@ export const WordStudio: React.FC<WordStudioProps> = ({
       {/* A4 Paper Canvas */}
       <div className="flex justify-center overflow-x-auto rounded-3xl border border-slate-200/80 bg-slate-200/60 p-4 dark:border-slate-800 dark:bg-slate-950/70 sm:p-10">
         <div
+          dir="auto"
           style={{ transform: `scale(${zoom / 100})`, transformOrigin: 'top center' }}
           className="w-full max-w-[816px] rounded-lg border border-slate-200 bg-white px-8 py-12 shadow-xl sm:px-16 sm:py-16"
         >

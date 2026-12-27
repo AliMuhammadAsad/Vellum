@@ -5,6 +5,7 @@ const CDN_IMGLY_UNPKG = 'https://unpkg.com/@imgly/background-removal-data@1.7.0/
 const CDN_TESSERACT_WORKER = 'https://cdn.jsdelivr.net/npm/tesseract.js@v7.0.0/'
 const CDN_TESSERACT_CORE = 'https://cdn.jsdelivr.net/npm/tesseract.js-core@v7.0.0/'
 const CDN_TESSERACT_DATA = 'https://cdn.jsdelivr.net/npm/@tesseract.js-data/'
+const CDN_NOTO_FONTS = 'https://cdn.jsdelivr.net/gh/notofonts/'
 
 const isDev = process.env.NODE_ENV !== 'production'
 const devScriptExtras = isDev ? " 'unsafe-eval' https://va.vercel-scripts.com" : ''
@@ -17,7 +18,7 @@ const cspHeader = [
   "img-src 'self' data: blob:",
   "media-src 'self' blob:",
   `worker-src 'self' blob: ${CDN_TESSERACT_WORKER} ${CDN_TESSERACT_CORE} ${CDN_IMGLY_JSDELIVR} ${CDN_IMGLY_UNPKG}`,
-  `connect-src 'self' blob: data: ${CDN_IMGLY_JSDELIVR} ${CDN_IMGLY_UNPKG} ${CDN_TESSERACT_WORKER} ${CDN_TESSERACT_CORE} ${CDN_TESSERACT_DATA} https://tessdata.projectnaptha.com https://vitals.vercel-insights.com`,
+  `connect-src 'self' blob: data: ${CDN_IMGLY_JSDELIVR} ${CDN_IMGLY_UNPKG} ${CDN_TESSERACT_WORKER} ${CDN_TESSERACT_CORE} ${CDN_TESSERACT_DATA} ${CDN_NOTO_FONTS} https://tessdata.projectnaptha.com https://vitals.vercel-insights.com`,
   "object-src 'none'",
   "base-uri 'self'",
   "form-action 'self'",
@@ -47,7 +48,7 @@ const nextConfig: NextConfig = {
           { key: 'X-Frame-Options', value: 'DENY' },
           { key: 'X-Content-Type-Options', value: 'nosniff' },
           { key: 'Referrer-Policy', value: 'strict-origin-when-cross-origin' },
-          { key: 'Permissions-Policy', value: 'camera=(self), microphone=(), geolocation=()' },
+          { key: 'Permissions-Policy', value: 'camera=(self), microphone=(self), geolocation=()' },
           {
             key: 'Strict-Transport-Security',
             value: 'max-age=63072000; includeSubDomains; preload',

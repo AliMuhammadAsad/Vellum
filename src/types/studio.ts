@@ -18,8 +18,9 @@ export type StudioToolId =
   | 'ebook-studio'
   | 'font-studio'
   | 'office-studio'
+  | 'audio-studio'
 
-export type ToolCategory = 'pdf' | 'word' | 'markdown' | 'photo' | 'convert' | 'utilities'
+export type ToolCategory = 'pdf' | 'word' | 'markdown' | 'photo' | 'audio' | 'convert' | 'utilities'
 
 export interface ToolDefinition {
   id: StudioToolId
@@ -214,10 +215,19 @@ export const TOOL_CATALOG: ToolDefinition[] = [
     id: 'office-studio',
     title: 'Excel, CSV & PowerPoint Studio',
     shortTitle: 'Excel & PPTX',
-    description: 'Convert Excel (.xlsx) & CSV to PDF/JSON/Markdown, extract PDF tables to Excel, and convert PowerPoint (.pptx) to PDF/Markdown/Images.',
+    description: 'Edit cells, sort/filter tables, convert Excel & CSV to multi-sheet PDF/JSON/Markdown, and convert PowerPoint (.pptx).',
     category: 'convert',
     keywords: ['excel', 'xlsx', 'csv', 'pdf to excel', 'excel to pdf', 'powerpoint', 'pptx', 'pptx to pdf', 'spreadsheet'],
-    badge: 'New',
     accepts: ['.xlsx', '.csv', '.tsv', '.pptx', '.pdf'],
+  },
+  {
+    id: 'audio-studio',
+    title: 'Audio Studio, Trimmer & Converter',
+    shortTitle: 'Audio Studio',
+    description: 'Visual waveform trimmer, volume/normalize, speed & pitch, 1-click EQ, silence remover, track joiner, voice recorder, and MP3/WAV/Video-to-Audio converter.',
+    category: 'audio',
+    keywords: ['audio', 'mp3', 'wav', 'trim', 'cut', 'waveform', 'join', 'merge audio', 'voice recorder', 'ringtone', 'video to mp3', 'extract audio', 'equalizer', 'pitch', 'speed', 'id3'],
+    badge: 'New',
+    accepts: ['audio/*', 'video/*', '.mp3', '.wav', '.ogg', '.flac', '.m4a', '.mp4', '.mov'],
   },
 ]

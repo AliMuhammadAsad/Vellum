@@ -17,11 +17,14 @@ import {
   Lock,
   Palette,
   Pipette,
+  Redo2,
   RotateCcw,
   RotateCw,
   Scissors,
+  ShieldCheck,
   Sliders,
   Stamp,
+  Undo2,
   Unlock,
   UserSquare2,
   Wand2,
@@ -44,15 +47,18 @@ import {
   convertImageFile,
   decodeAnyImageToCanvas,
   encodeCanvasToFormatBlob,
+  extractDominantPalette,
   generateFaviconPackZip,
   generatePassportPrintSheet,
   generatePassportSheetPdfBytes,
   getExtensionForImageFormat,
   isSupportedImageFile,
   loadImageElement,
+  parseJpegExifMetadata,
   PASSPORT_PRESETS,
   smartFloodFillRemoveBg,
   type ImageOutputFormat,
+  type PhotoExifSummary,
 } from '../utils/imageEngine'
 
 interface PhotoStudioProps {
@@ -139,6 +145,67 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
   const sheetPreviewRef = useRef<HTMLCanvasElement>(null)
   const isPointerDownRef = useRef(false)
   const [maskRevision, setMaskRevision] = useState(0)
+  const [exifInfo, setExifInfo] = useState<PhotoExifSummary | null>(null)
+  const [paletteColors, setPaletteColors] = useState<string[]>([])
+  const undoStackRef = useRef<ImageData[]>([])
+  const redoStackRef = useRef<ImageData[]>([])
+  const [historyCounts, setHistoryCounts] = useState({ undo: 0, redo: 0 })
+
+  const pushCanvasSnapshot = useCallback((canvas: HTMLCanvasElement | null) => {
+    if (!canvas) return
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return
+    const snap = ctx.getImageData(0, 0, canvas.width, canvas.height)
+    undoStackRef.current = [...undoStackRef.current.slice(-14), snap]
+    redoStackRef.current = []
+    setHistoryCounts({ undo: undoStackRef.current.length, redo: 0 })
+  }, [])
+
+  const undoPhotoEdit = useCallback(() => {
+    if (!workingCanvas || !undoStackRef.current.length) return
+    const ctx = workingCanvas.getContext('2d')
+    if (!ctx) return
+    const current = ctx.getImageData(0, 0, workingCanvas.width, workingCanvas.height)
+    const prev = undoStackRef.current.pop()!
+    redoStackRef.current.push(current)
+    ctx.putImageData(prev, 0, 0)
+    setHistoryCounts({ undo: undoStackRef.current.length, redo: redoStackRef.current.length })
+    setMaskRevision((r) => r + 1)
+  }, [workingCanvas])
+
+  const redoPhotoEdit = useCallback(() => {
+    if (!workingCanvas || !redoStackRef.current.length) return
+    const ctx = workingCanvas.getContext('2d')
+    if (!ctx) return
+    const current = ctx.getImageData(0, 0, workingCanvas.width, workingCanvas.height)
+    const next = redoStackRef.current.pop()!
+    undoStackRef.current.push(current)
+    ctx.putImageData(next, 0, 0)
+    setHistoryCounts({ undo: undoStackRef.current.length, redo: redoStackRef.current.length })
+    setMaskRevision((r) => r + 1)
+  }, [workingCanvas])
+
+  useEffect(() => {
+    if (activeTool !== 'photo-studio' || !photoFile) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null
+      const inInput =
+        target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
+      if (inInput) return
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) {
+        e.preventDefault()
+        undoPhotoEdit()
+      } else if (
+        (e.ctrlKey || e.metaKey) &&
+        (e.key.toLowerCase() === 'y' || (e.key.toLowerCase() === 'z' && e.shiftKey))
+      ) {
+        e.preventDefault()
+        redoPhotoEdit()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [activeTool, photoFile, undoPhotoEdit, redoPhotoEdit])
 
   // ---------------- BATCH CONVERTER STATE ----------------
   const [batchFiles, setBatchFiles] = useState<
@@ -154,6 +221,8 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
   const [batchSvgScale, setBatchSvgScale] = useState(2)
   const [batchMaxW, setBatchMaxW] = useState<string>('')
   const [batchMaxH, setBatchMaxH] = useState<string>('')
+  const [batchRenamePrefix, setBatchRenamePrefix] = useState('')
+  const [batchWatermarkText, setBatchWatermarkText] = useState('')
   const [batchBusy, setBatchBusy] = useState(false)
 
   // Load ANY image (HEIC, TIFF, SVG, PNG, JPG, WebP, BMP, AVIF, GIF) into canvases
@@ -173,6 +242,11 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
         setPhotoOutputName(`${stripExtension(file.name)}_vellum`)
         setOriginalCanvas(orig)
         setWorkingCanvas(work)
+        undoStackRef.current = []
+        redoStackRef.current = []
+        setHistoryCounts({ undo: 0, redo: 0 })
+        setPaletteColors(extractDominantPalette(orig, 6))
+        void parseJpegExifMetadata(file).then(setExifInfo)
         setNatW(w)
         setNatH(h)
         setOutWidth(w)
@@ -437,6 +511,7 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
   // Instant Smart Flood-Fill Background Removal
   const runSmartRemoveBg = (seedPoint?: { x: number; y: number }) => {
     if (!originalCanvas) return
+    pushCanvasSnapshot(workingCanvas)
     const result = smartFloodFillRemoveBg(originalCanvas, {
       tolerance,
       feather,
@@ -458,6 +533,7 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
   // Optional online deep segmentation cutout
   const runAiRemoveBg = async () => {
     if (!originalCanvas) return
+    pushCanvasSnapshot(workingCanvas)
     try {
       setAiProgress('Downloading cutout weights (first run only)...')
       const blob = await new Promise<Blob>((res, rej) =>
@@ -505,6 +581,7 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
 
   const resetBackground = () => {
     if (!originalCanvas) return
+    pushCanvasSnapshot(workingCanvas)
     const copy = document.createElement('canvas')
     copy.width = originalCanvas.width
     copy.height = originalCanvas.height
@@ -695,6 +772,7 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
             height: batchMaxH ? Number(batchMaxH) : undefined,
             maintainAspect: true,
             svgScale: batchSvgScale,
+            watermarkText: batchWatermarkText.trim() || undefined,
           })
           return { ...item, converted }
         }),
@@ -710,10 +788,21 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
 
   const downloadBatchZip = async () => {
     const zip = new JSZip()
+    const usedNames = new Set<string>()
     const ext = getExtensionForImageFormat(batchFormat)
-    batchFiles.forEach((item) => {
+    const prefix = batchRenamePrefix.trim()
+    batchFiles.forEach((item, idx) => {
       if (item.converted) {
-        zip.file(`${stripExtension(item.file.name)}.${ext}`, item.converted.blob)
+        const base = prefix
+          ? `${prefix}_${String(idx + 1).padStart(2, '0')}`
+          : stripExtension(item.file.name)
+        let outName = `${base}.${ext}`
+        let dup = 2
+        while (usedNames.has(outName.toLowerCase())) {
+          outName = `${base}_${dup++}.${ext}`
+        }
+        usedNames.add(outName.toLowerCase())
+        zip.file(outName, item.converted.blob)
       }
     })
     const blob = await zip.generateAsync({ type: 'blob' })
@@ -809,6 +898,22 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
                       <RotateCcw className="h-4 w-4" />
                     </button>
                     <button
+                      onClick={undoPhotoEdit}
+                      disabled={historyCounts.undo === 0}
+                      className="rounded-lg p-2 text-slate-600 hover:bg-slate-100 disabled:opacity-35 dark:text-slate-300 dark:hover:bg-slate-800"
+                      title="Undo (Ctrl+Z)"
+                    >
+                      <Undo2 className="h-4 w-4" />
+                    </button>
+                    <button
+                      onClick={redoPhotoEdit}
+                      disabled={historyCounts.redo === 0}
+                      className="rounded-lg p-2 text-slate-600 hover:bg-slate-100 disabled:opacity-35 dark:text-slate-300 dark:hover:bg-slate-800"
+                      title="Redo (Ctrl+Y)"
+                    >
+                      <Redo2 className="h-4 w-4" />
+                    </button>
+                    <button
                       onClick={() => setRotation((r) => (r + 90) % 360)}
                       className="rounded-lg p-2 text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
                       title="Rotate Right"
@@ -865,6 +970,11 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
                         setPhotoFile(null)
                         setOriginalCanvas(null)
                         setWorkingCanvas(null)
+                        undoStackRef.current = []
+                        redoStackRef.current = []
+                        setHistoryCounts({ undo: 0, redo: 0 })
+                        setExifInfo(null)
+                        setPaletteColors([])
                       }}
                       className="rounded-lg border border-slate-200 px-2.5 py-1 font-semibold hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
                     >
@@ -879,6 +989,9 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
                     ref={previewCanvasRef}
                     onMouseDown={(e) => {
                       isPointerDownRef.current = true
+                      if (canvasTool === 'erase' || canvasTool === 'restore') {
+                        pushCanvasSnapshot(workingCanvas)
+                      }
                       applyBrushAtEvent(e)
                     }}
                     onMouseMove={(e) => {
@@ -945,6 +1058,68 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
                       className="w-full accent-emerald-600"
                     />
                   </label>
+                </div>
+
+                {/* Color Palette Extractor + EXIF Privacy Inspector */}
+                <div className="grid gap-3 sm:grid-cols-2">
+                  {paletteColors.length > 0 && (
+                    <div className="rounded-2xl border border-slate-200 bg-white p-3.5 text-xs shadow-xs dark:border-slate-800 dark:bg-slate-900">
+                      <span className="mb-2 block text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                        Extracted Color Palette (Click to copy)
+                      </span>
+                      <div className="flex flex-wrap gap-1.5">
+                        {paletteColors.map((hex) => (
+                          <button
+                            key={hex}
+                            onClick={() => {
+                              void navigator.clipboard.writeText(hex)
+                              notify('info', `Copied ${hex}`)
+                            }}
+                            title={`Copy ${hex}`}
+                            className="flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 font-mono text-[11px] font-semibold hover:border-indigo-400 dark:border-slate-700 dark:bg-slate-800"
+                          >
+                            <span
+                              className="h-3.5 w-3.5 rounded-full border border-slate-300 dark:border-slate-600"
+                              style={{ backgroundColor: hex }}
+                            />
+                            {hex}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="rounded-2xl border border-slate-200 bg-white p-3.5 text-xs shadow-xs dark:border-slate-800 dark:bg-slate-900">
+                    <div className="mb-2 flex items-center justify-between gap-2">
+                      <span className="flex items-center gap-1 text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                        <ShieldCheck className="h-3.5 w-3.5 text-emerald-500" /> EXIF &amp; Privacy
+                      </span>
+                      <button
+                        onClick={() => void downloadEditedPhoto()}
+                        className="rounded-lg bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-950/60 dark:text-emerald-300 dark:hover:bg-emerald-900/60"
+                      >
+                        Strip EXIF &amp; Save
+                      </button>
+                    </div>
+                    {exifInfo?.hasExif ? (
+                      <div className="space-y-1 text-[11px] text-slate-600 dark:text-slate-300">
+                        {exifInfo.hasGps && (
+                          <p className="font-semibold text-amber-600 dark:text-amber-400">
+                            GPS location metadata detected! Exporting strips all GPS &amp; EXIF tags.
+                          </p>
+                        )}
+                        {exifInfo.tags.slice(0, 4).map((t) => (
+                          <p key={t.label} className="truncate">
+                            <span className="font-semibold text-slate-500">{t.label}:</span> {t.value}
+                          </p>
+                        ))}
+                      </div>
+                    ) : (
+                      <p className="text-[11px] text-slate-500">
+                        No EXIF camera/GPS metadata detected. All downloads automatically strip hidden metadata.
+                      </p>
+                    )}
+                  </div>
                 </div>
               </div>
 
@@ -1689,6 +1864,26 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
                       value={batchMaxH}
                       onChange={(e) => setBatchMaxH(e.target.value)}
                       className="w-24 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-2 font-mono dark:border-slate-700 dark:bg-slate-800"
+                    />
+                  </label>
+                  <label>
+                    <span className="mb-1 block font-semibold">Bulk Rename Prefix</span>
+                    <input
+                      type="text"
+                      placeholder="e.g. product"
+                      value={batchRenamePrefix}
+                      onChange={(e) => setBatchRenamePrefix(e.target.value)}
+                      className="w-32 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-2 dark:border-slate-700 dark:bg-slate-800"
+                    />
+                  </label>
+                  <label>
+                    <span className="mb-1 block font-semibold">Bulk Watermark</span>
+                    <input
+                      type="text"
+                      placeholder="e.g. © Vellum"
+                      value={batchWatermarkText}
+                      onChange={(e) => setBatchWatermarkText(e.target.value)}
+                      className="w-36 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-2 dark:border-slate-700 dark:bg-slate-800"
                     />
                   </label>
                 </div>

@@ -145,3 +145,46 @@ export async function generateSampleZipFile(): Promise<File> {
   )
   return new File([blob], 'vellum_sample_bundle.zip', { type: 'application/zip' })
 }
+
+/**
+ * Generates a warm 8-second stereo musical chord progression WAV in memory
+ * so first-time users can try Audio Studio immediately.
+ */
+export async function generateSampleAudioFile(): Promise<File> {
+  const { encodeAudioBufferToWav } = await import('./audioEngine')
+  const sampleRate = 44100
+  const durationSec = 8
+  const length = sampleRate * durationSec
+  const buf = new AudioBuffer({ numberOfChannels: 2, length, sampleRate })
+  const left = buf.getChannelData(0)
+  const right = buf.getChannelData(1)
+
+  // 4-bar gentle chord progression (C maj7 -> A min7 -> F maj7 -> G6)
+  const chords = [
+    [261.63, 329.63, 392.0, 493.88],
+    [220.0, 261.63, 329.63, 392.0],
+    [174.61, 220.0, 261.63, 329.63],
+    [196.0, 246.94, 293.66, 329.63],
+  ]
+
+  for (let i = 0; i < length; i++) {
+    const t = i / sampleRate
+    const barIdx = Math.min(chords.length - 1, Math.floor(t / 2))
+    const barT = t - barIdx * 2
+    const env = Math.min(1, barT * 6) * Math.exp(-barT * 0.85)
+    const freqs = chords[barIdx]
+    let sumL = 0
+    let sumR = 0
+    for (let f = 0; f < freqs.length; f++) {
+      const phase = 2 * Math.PI * freqs[f] * t
+      const tone = Math.sin(phase) * 0.7 + Math.sin(phase * 2) * 0.15
+      sumL += tone * (f % 2 === 0 ? 0.22 : 0.16)
+      sumR += tone * (f % 2 === 0 ? 0.16 : 0.22)
+    }
+    left[i] = sumL * env
+    right[i] = sumR * env
+  }
+
+  const blob = encodeAudioBufferToWav(buf)
+  return new File([blob], 'vellum_sample_melody.wav', { type: 'audio/wav' })
+}

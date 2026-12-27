@@ -679,6 +679,7 @@ export async function convertImageFile(
     maintainAspect: boolean
     backgroundColor?: string
     svgScale?: number
+    watermarkText?: string
   },
 ): Promise<{ blob: Blob; width: number; height: number; previewUrl: string }> {
   const srcCanvas = await decodeAnyImageToCanvas(file, {
@@ -721,7 +722,170 @@ export async function convertImageFile(
   ctx.imageSmoothingQuality = 'high'
   ctx.drawImage(srcCanvas, 0, 0, canvas.width, canvas.height)
 
+  if (options.watermarkText?.trim()) {
+    const text = options.watermarkText.trim()
+    const fontPx = Math.max(14, Math.round(Math.min(canvas.width, canvas.height) * 0.045))
+    ctx.save()
+    ctx.font = `700 ${fontPx}px Inter, system-ui, sans-serif`
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.72)'
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.45)'
+    ctx.shadowBlur = 4
+    ctx.textAlign = 'right'
+    ctx.textBaseline = 'bottom'
+    ctx.fillText(text, canvas.width - Math.round(fontPx * 0.7), canvas.height - Math.round(fontPx * 0.5))
+    ctx.restore()
+  }
+
   const blob = await encodeCanvasToFormatBlob(canvas, options.format, options.quality)
   const previewUrl = canvas.toDataURL('image/png')
   return { blob, width: canvas.width, height: canvas.height, previewUrl }
+}
+
+export interface PhotoExifSummary {
+  hasExif: boolean
+  hasGps: boolean
+  tags: { label: string; value: string }[]
+}
+
+/**
+ * Pure-TypeScript JPEG APP1 EXIF parser (zero dependencies).
+ * Reads Make, Model, Software, DateTime, Orientation, and detects GPS IFD presence.
+ */
+export async function parseJpegExifMetadata(file: File): Promise<PhotoExifSummary> {
+  const empty: PhotoExifSummary = { hasExif: false, hasGps: false, tags: [] }
+  try {
+    const buf = await file.slice(0, 131072).arrayBuffer()
+    const view = new DataView(buf)
+    if (view.byteLength < 12 || view.getUint16(0, false) !== 0xffd8) return empty
+
+    let offset = 2
+    while (offset + 4 < view.byteLength) {
+      const marker = view.getUint16(offset, false)
+      offset += 2
+      if (marker === 0xffe1) {
+        const len = view.getUint16(offset, false)
+        if (len < 2) break
+        const start = offset + 2
+        if (start + 14 > view.byteLength || start + len > view.byteLength + 2) break
+        const exifHeader =
+          String.fromCharCode(
+            view.getUint8(start),
+            view.getUint8(start + 1),
+            view.getUint8(start + 2),
+            view.getUint8(start + 3),
+          ) === 'Exif'
+        if (!exifHeader) {
+          offset += len
+          continue
+        }
+
+        const tiffStart = start + 6
+        const little = view.getUint16(tiffStart, false) === 0x4949
+        const ifdOffset = view.getUint32(tiffStart + 4, little)
+        const ifdStart = tiffStart + ifdOffset
+        if (ifdStart + 2 > view.byteLength) return { hasExif: true, hasGps: false, tags: [] }
+
+        const count = view.getUint16(ifdStart, little)
+        const tagNames: Record<number, string> = {
+          0x010f: 'Camera Make',
+          0x0110: 'Camera Model',
+          0x0131: 'Software',
+          0x0132: 'Date Taken',
+          0x0112: 'Orientation',
+          0x013b: 'Artist',
+          0x8298: 'Copyright',
+        }
+        const tags: { label: string; value: string }[] = []
+        let hasGps = false
+
+        for (let i = 0; i < count; i++) {
+          const entry = ifdStart + 2 + i * 12
+          if (entry + 12 > view.byteLength) break
+          const tag = view.getUint16(entry, little)
+          const type = view.getUint16(entry + 2, little)
+          const numValues = view.getUint32(entry + 4, little)
+          if (tag === 0x8825) {
+            hasGps = true
+            continue
+          }
+          const label = tagNames[tag]
+          if (!label) continue
+          if (type === 2 && numValues > 0 && numValues < 256) {
+            const valOffset = numValues <= 4 ? entry + 8 : tiffStart + view.getUint32(entry + 8, little)
+            if (valOffset + numValues <= view.byteLength) {
+              const bytes = new Uint8Array(buf, valOffset, numValues)
+              const str = new TextDecoder('utf-8').decode(bytes).replace(/\0+$/, '').trim()
+              if (str) tags.push({ label, value: str })
+            }
+          } else if (type === 3 && numValues === 1) {
+            const num = view.getUint16(entry + 8, little)
+            tags.push({ label, value: String(num) })
+          }
+        }
+        return { hasExif: true, hasGps, tags }
+      } else if ((marker & 0xff00) !== 0xff00) {
+        break
+      } else {
+        const segLen = view.getUint16(offset, false)
+        if (segLen < 2) break
+        offset += segLen
+      }
+    }
+    return empty
+  } catch {
+    return empty
+  }
+}
+
+/**
+ * Extracts the top distinct dominant hex colors from a canvas image.
+ */
+export function extractDominantPalette(canvas: HTMLCanvasElement, count = 6): string[] {
+  const sample = document.createElement('canvas')
+  const sw = 64
+  const sh = Math.max(1, Math.round((canvas.height / Math.max(1, canvas.width)) * sw))
+  sample.width = sw
+  sample.height = sh
+  const ctx = sample.getContext('2d')!
+  ctx.drawImage(canvas, 0, 0, sw, sh)
+  const data = ctx.getImageData(0, 0, sw, sh).data
+
+  const buckets = new Map<string, { r: number; g: number; b: number; n: number }>()
+  for (let i = 0; i < data.length; i += 4) {
+    if (data[i + 3] < 128) continue
+    const qr = Math.round(data[i] / 24) * 24
+    const qg = Math.round(data[i + 1] / 24) * 24
+    const qb = Math.round(data[i + 2] / 24) * 24
+    const key = `${qr},${qg},${qb}`
+    const prev = buckets.get(key)
+    if (prev) {
+      prev.r += data[i]
+      prev.g += data[i + 1]
+      prev.b += data[i + 2]
+      prev.n += 1
+    } else {
+      buckets.set(key, { r: data[i], g: data[i + 1], b: data[i + 2], n: 1 })
+    }
+  }
+
+  const sorted = Array.from(buckets.values()).sort((a, b) => b.n - a.n)
+  const picked: { r: number; g: number; b: number }[] = []
+
+  for (const b of sorted) {
+    const r = Math.min(255, Math.round(b.r / b.n))
+    const g = Math.min(255, Math.round(b.g / b.n))
+    const bl = Math.min(255, Math.round(b.b / b.n))
+    const tooClose = picked.some(
+      (p) => Math.hypot(p.r - r, p.g - g, p.b - bl) < 42,
+    )
+    if (!tooClose) {
+      picked.push({ r, g, b: bl })
+      if (picked.length >= count) break
+    }
+  }
+
+  return picked.map(
+    ({ r, g, b }) =>
+      `#${r.toString(16).padStart(2, '0')}${g.toString(16).padStart(2, '0')}${b.toString(16).padStart(2, '0')}`,
+  )
 }

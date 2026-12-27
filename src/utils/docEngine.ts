@@ -19,6 +19,7 @@ import {
   WidthType,
 } from 'docx'
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib'
+import { embedSmartPdfFonts, preparePdfDrawText } from './pdfUnicodeFont'
 import { extractStructuredTextFromPdf } from './pdfEngine'
 import { readFileAsArrayBuffer } from './formatters'
 
@@ -30,6 +31,9 @@ marked.setOptions({
 
 const renderer = new marked.Renderer()
 renderer.code = ({ text, lang }) => {
+  if (lang?.trim().toLowerCase() === 'mermaid') {
+    return `<pre><code class="language-mermaid">${escapeHtml(text)}</code></pre>`
+  }
   const language = lang && hljs.getLanguage(lang) ? lang : undefined
   const highlighted = language
     ? hljs.highlight(text, { language }).value
@@ -529,38 +533,46 @@ export async function pdfToDocxBlob(file: File): Promise<Blob> {
   return htmlToDocxBlob(html)
 }
 
-// Sanitize characters outside WinAnsi for StandardFonts in pdf-lib
-function sanitizeWinAnsi(text: string): string {
-  return text
-    .replace(/[\u2018\u2019]/g, "'")
-    .replace(/[\u201C\u201D]/g, '"')
-    .replace(/\u2013/g, '-')
-    .replace(/\u2014/g, '--')
-    .replace(/\u2026/g, '...')
-    .replace(/\u2022/g, '*')
-    .replace(/\u00A0/g, ' ')
-    .replace(/[^\x20-\x7E\xA0-\xFF]/g, ' ')
+export interface PdfPageSetupOptions {
+  pageSize?: 'A4' | 'Letter' | 'Legal'
+  orientation?: 'portrait' | 'landscape'
+  marginPt?: number
+  showPageNumbers?: boolean
+  headerText?: string
+  footerText?: string
 }
 
 /**
  * Converts HTML (from Word Studio, Markdown Studio, or .docx) into a clean,
- * real selectable-text vector PDF using pdf-lib.
+ * real selectable-text vector PDF using pdf-lib (with automatic Unicode/RTL font embedding).
  */
 export async function htmlToVectorPdfBytes(
   html: string,
-  options?: { pageSize?: 'A4' | 'Letter'; showPageNumbers?: boolean },
+  options?: PdfPageSetupOptions,
 ): Promise<Uint8Array> {
-  const pdf = await PDFDocument.create()
-  const fontRegular = await pdf.embedFont(StandardFonts.Helvetica)
-  const fontBold = await pdf.embedFont(StandardFonts.HelveticaBold)
-  const fontItalic = await pdf.embedFont(StandardFonts.HelveticaOblique)
-  const fontMono = await pdf.embedFont(StandardFonts.Courier)
+  const parser = new DOMParser()
+  const dom = parser.parseFromString(html, 'text/html')
+  const fullText = `${dom.body?.textContent || ''} ${options?.headerText || ''} ${options?.footerText || ''}`
 
-  const pageWidth = options?.pageSize === 'Letter' ? 612 : 595.28
-  const pageHeight = options?.pageSize === 'Letter' ? 792 : 841.89
-  const marginX = 54
-  const marginTop = 58
-  const marginBottom = 56
+  const pdf = await PDFDocument.create()
+  const smart = await embedSmartPdfFonts(pdf, fullText)
+  const fontRegular = smart.regular
+  const fontBold = smart.bold
+  const fontItalic = smart.italic
+  const fontMono = smart.isUnicode ? smart.regular : await pdf.embedFont(StandardFonts.Courier)
+
+  const dims =
+    options?.pageSize === 'Letter'
+      ? { w: 612, h: 792 }
+      : options?.pageSize === 'Legal'
+        ? { w: 612, h: 1008 }
+        : { w: 595.28, h: 841.89 }
+  const isLandscape = options?.orientation === 'landscape'
+  const pageWidth = isLandscape ? dims.h : dims.w
+  const pageHeight = isLandscape ? dims.w : dims.h
+  const marginX = options?.marginPt ?? 54
+  const marginTop = Math.max(48, (options?.marginPt ?? 54) + 4)
+  const marginBottom = Math.max(48, (options?.marginPt ?? 54) + 2)
   const maxWidth = pageWidth - marginX * 2
 
   let page = pdf.addPage([pageWidth, pageHeight])
@@ -589,7 +601,7 @@ export async function htmlToVectorPdfBytes(
     const indent = opts.indent ?? 0
     const availW = maxWidth - indent
     const lineH = opts.lineHeight ?? opts.size * 1.45
-    const paragraphs = text.split(/\r?\n/).map(sanitizeWinAnsi)
+    const paragraphs = text.split(/\r?\n/).map((p) => preparePdfDrawText(p, smart.isUnicode))
 
     for (const para of paragraphs) {
       const words = para.split(/\s+/).filter(Boolean)
@@ -647,9 +659,6 @@ export async function htmlToVectorPdfBytes(
 
     cursorY -= opts.spaceAfter ?? 8
   }
-
-  const parser = new DOMParser()
-  const dom = parser.parseFromString(html, 'text/html')
 
   const walk = (el: HTMLElement) => {
     const tag = el.tagName.toLowerCase()
@@ -758,20 +767,47 @@ export async function htmlToVectorPdfBytes(
 
   Array.from(dom.body.children).forEach((child) => walk(child as HTMLElement))
 
-  if (options?.showPageNumbers !== false) {
-    const pages = pdf.getPages()
-    pages.forEach((p, idx) => {
-      const label = `Page ${idx + 1} of ${pages.length}`
-      const w = fontRegular.widthOfTextAtSize(label, 9)
-      p.drawText(label, {
+  const pages = pdf.getPages()
+  const totalPages = pages.length
+  pages.forEach((p, idx) => {
+    const replaceVars = (s: string) =>
+      preparePdfDrawText(
+        s.replace(/\{page\}/gi, String(idx + 1)).replace(/\{total\}/gi, String(totalPages)),
+        smart.isUnicode,
+      )
+    if (options?.headerText?.trim()) {
+      const hdr = replaceVars(options.headerText.trim())
+      const w = fontRegular.widthOfTextAtSize(hdr, 9)
+      p.drawText(hdr, {
         x: pageWidth / 2 - w / 2,
-        y: 24,
+        y: pageHeight - 26,
         size: 9,
         font: fontRegular,
         color: rgb(0.45, 0.5, 0.58),
       })
-    })
-  }
+    }
+    if (options?.footerText?.trim()) {
+      const ftr = replaceVars(options.footerText.trim())
+      const w = fontRegular.widthOfTextAtSize(ftr, 9)
+      p.drawText(ftr, {
+        x: pageWidth / 2 - w / 2,
+        y: 22,
+        size: 9,
+        font: fontRegular,
+        color: rgb(0.45, 0.5, 0.58),
+      })
+    } else if (options?.showPageNumbers !== false) {
+      const label = `Page ${idx + 1} of ${totalPages}`
+      const w = fontRegular.widthOfTextAtSize(label, 9)
+      p.drawText(label, {
+        x: pageWidth / 2 - w / 2,
+        y: 22,
+        size: 9,
+        font: fontRegular,
+        color: rgb(0.45, 0.5, 0.58),
+      })
+    }
+  })
 
   return pdf.save()
 }

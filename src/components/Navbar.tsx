@@ -4,6 +4,7 @@ import React from 'react'
 import { motion } from 'framer-motion'
 import {
   ArrowLeft,
+  AudioLines,
   Download,
   FileCode2,
   FileText,
@@ -71,16 +72,23 @@ const NAV_ITEMS: {
     accent: 'text-emerald-600 dark:text-emerald-400',
   },
   {
-    id: 'converter-hub',
-    label: 'Convert',
-    match: ['converter-hub'],
+    id: 'audio-studio',
+    label: 'Audio',
+    match: ['audio-studio'],
+    icon: AudioLines,
+    accent: 'text-sky-600 dark:text-sky-400',
+  },
+  {
+    id: 'office-studio',
+    label: 'Files',
+    match: ['office-studio', 'archive-studio', 'ebook-studio', 'font-studio', 'converter-hub'],
     icon: RefreshCw,
     accent: 'text-amber-600 dark:text-amber-400',
   },
   {
-    id: 'office-studio',
-    label: 'Extras',
-    match: ['office-studio', 'archive-studio', 'ebook-studio', 'font-studio', 'ocr-studio', 'qr-studio', 'diff-studio'],
+    id: 'ocr-studio',
+    label: 'Tools',
+    match: ['ocr-studio', 'qr-studio', 'diff-studio'],
     icon: ScanText,
     accent: 'text-indigo-600 dark:text-indigo-400',
   },
@@ -100,21 +108,21 @@ const MOBILE_BOTTOM_TABS: {
     icon: Layers,
   },
   {
-    id: 'word-studio',
-    label: 'Docs',
-    match: ['word-studio', 'markdown-studio', 'converter-hub'],
-    icon: FileText,
-  },
-  {
     id: 'photo-studio',
     label: 'Photo',
     match: ['photo-studio', 'photo-convert'],
     icon: ImageIcon,
   },
   {
+    id: 'audio-studio',
+    label: 'Audio',
+    match: ['audio-studio'],
+    icon: AudioLines,
+  },
+  {
     id: 'more',
     label: 'All Tools',
-    match: ['office-studio', 'archive-studio', 'ebook-studio', 'font-studio', 'ocr-studio', 'qr-studio', 'diff-studio'],
+    match: ['word-studio', 'markdown-studio', 'converter-hub', 'office-studio', 'archive-studio', 'ebook-studio', 'font-studio', 'ocr-studio', 'qr-studio', 'diff-studio'],
     icon: LayoutGrid,
   },
 ]
@@ -183,7 +191,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                   <button
                     key={item.id}
                     onClick={() => onNavigate(item.id)}
-                    className={`relative flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-4 text-[13px] font-semibold transition-colors duration-150 focus:outline-none ${
+                    className={`relative flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-3 text-[13px] font-semibold transition-colors duration-150 focus:outline-none ${
                       isActive
                         ? 'text-slate-950 dark:text-white'
                         : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'

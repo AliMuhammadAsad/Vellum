@@ -43,6 +43,10 @@ const UtilitiesStudio = dynamic(
   () => import('../views/UtilitiesStudio').then((m) => m.UtilitiesStudio),
   { ssr: false, loading: StudioLoadingFallback },
 )
+const AudioStudio = dynamic(
+  () => import('../views/AudioStudio').then((m) => m.AudioStudio),
+  { ssr: false, loading: StudioLoadingFallback },
+)
 
 const PDF_TOOLS: StudioToolId[] = [
   'pdf-edit',
@@ -70,12 +74,13 @@ const ALL_TOOL_IDS = new Set<StudioToolId>([
   'word-studio',
   'markdown-studio',
   ...PHOTO_TOOLS,
+  'audio-studio',
   'converter-hub',
   ...UTILITY_TOOLS,
 ])
 
 const TOOL_TITLES: Record<StudioToolId, string> = {
-  home: 'Vellum | Free Local PDF, Word, Markdown, Office & Photo Studio',
+  home: 'Vellum | Free Local PDF, Word, Markdown, Office, Audio & Photo Studio',
   'pdf-edit': 'PDF Editor & Redactor | Vellum',
   'pdf-merge': 'Merge PDFs | Vellum',
   'pdf-organize': 'Split & Organize PDF | Vellum',
@@ -86,6 +91,7 @@ const TOOL_TITLES: Record<StudioToolId, string> = {
   'markdown-studio': 'Markdown Studio | Vellum',
   'photo-studio': 'Photo & Passport Studio | Vellum',
   'photo-convert': 'Batch Image Converter | Vellum',
+  'audio-studio': 'Audio Studio, Trimmer & Converter | Vellum',
   'converter-hub': 'Universal Document Converter | Vellum',
   'office-studio': 'Excel, CSV & PowerPoint Studio | Vellum',
   'archive-studio': 'Archive Extractor & Creator | Vellum',
@@ -96,7 +102,7 @@ const TOOL_TITLES: Record<StudioToolId, string> = {
   'diff-studio': 'Text Diff & Compare | Vellum',
 }
 
-type ViewGroup = 'home' | 'pdf' | 'word' | 'markdown' | 'photo' | 'convert' | 'utilities'
+type ViewGroup = 'home' | 'pdf' | 'word' | 'markdown' | 'photo' | 'audio' | 'convert' | 'utilities'
 
 function getViewGroup(tool: StudioToolId): ViewGroup {
   if (PDF_TOOLS.includes(tool)) return 'pdf'
@@ -104,6 +110,7 @@ function getViewGroup(tool: StudioToolId): ViewGroup {
   if (UTILITY_TOOLS.includes(tool)) return 'utilities'
   if (tool === 'word-studio') return 'word'
   if (tool === 'markdown-studio') return 'markdown'
+  if (tool === 'audio-studio') return 'audio'
   if (tool === 'converter-hub') return 'convert'
   return 'home'
 }
@@ -120,6 +127,13 @@ function detectToolForFile(file: File, currentTool: StudioToolId): StudioToolId 
   if (/\.(zip|tar|tgz|gz)$/i.test(lower)) return 'archive-studio'
   if (/\.(epub|fb2|mobi|azw3)$/i.test(lower)) return 'ebook-studio'
   if (/\.(ttf|otf|woff)$/i.test(lower)) return 'font-studio'
+  if (
+    mime.startsWith('audio/') ||
+    mime.startsWith('video/') ||
+    /\.(mp3|wav|ogg|flac|m4a|aac|opus|mp4|mov|mkv)$/i.test(lower)
+  ) {
+    return 'audio-studio'
+  }
   if (
     mime.startsWith('image/') ||
     /\.(png|jpe?g|webp|heic|heif|tiff?|svg|bmp|avif|gif|ico)$/i.test(lower)
@@ -318,13 +332,29 @@ export default function VellumStudio() {
     const hasFiles = (e: DragEvent) =>
       Array.from(e.dataTransfer?.types || []).includes('Files')
 
+    const resetOverlay = () => {
+      dragDepthRef.current = 0
+      setGlobalDragging(false)
+    }
+
+    const isInsideLocalDropzone = (target: EventTarget | null) =>
+      target instanceof Element ? !!target.closest('[data-vellum-dropzone="true"]') : false
+
     const onDragEnter = (e: DragEvent) => {
       if (!hasFiles(e)) return
+      if (isInsideLocalDropzone(e.target)) {
+        setGlobalDragging(false)
+        return
+      }
       dragDepthRef.current += 1
       setGlobalDragging(true)
     }
     const onDragOver = (e: DragEvent) => {
       if (!hasFiles(e)) return
+      if (isInsideLocalDropzone(e.target)) {
+        setGlobalDragging(false)
+        return
+      }
       e.preventDefault()
     }
     const onDragLeave = (e: DragEvent) => {
@@ -332,29 +362,37 @@ export default function VellumStudio() {
       dragDepthRef.current = Math.max(0, dragDepthRef.current - 1)
       if (dragDepthRef.current === 0) setGlobalDragging(false)
     }
-    const onDrop = (e: DragEvent) => {
-      dragDepthRef.current = 0
-      setGlobalDragging(false)
+    // Use capture phase so dropping onto a local DropZone (which calls stopPropagation)
+    // still ALWAYS clears the global overlay!
+    const onDropCapture = (e: DragEvent) => {
+      resetOverlay()
+      if (isInsideLocalDropzone(e.target)) return
       const file = e.dataTransfer?.files?.[0]
       if (!file) return
-      // Let local DropZones handle drops directly on themselves
-      const targetEl = e.target as HTMLElement | null
-      if (targetEl?.closest('[data-vellum-dropzone="true"]')) return
       e.preventDefault()
       const dest = detectToolForFile(file, activeToolRef.current)
       handleNavigate(dest, { file })
       notify('info', `Opened ${file.name}`, 'Auto-routed to the matching studio.')
     }
+    const onKeyEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') resetOverlay()
+    }
 
     window.addEventListener('dragenter', onDragEnter)
     window.addEventListener('dragover', onDragOver)
     window.addEventListener('dragleave', onDragLeave)
-    window.addEventListener('drop', onDrop)
+    window.addEventListener('drop', onDropCapture, true)
+    window.addEventListener('dragend', resetOverlay, true)
+    window.addEventListener('blur', resetOverlay)
+    window.addEventListener('keydown', onKeyEsc)
     return () => {
       window.removeEventListener('dragenter', onDragEnter)
       window.removeEventListener('dragover', onDragOver)
       window.removeEventListener('dragleave', onDragLeave)
-      window.removeEventListener('drop', onDrop)
+      window.removeEventListener('drop', onDropCapture, true)
+      window.removeEventListener('dragend', resetOverlay, true)
+      window.removeEventListener('blur', resetOverlay)
+      window.removeEventListener('keydown', onKeyEsc)
     }
   }, [handleNavigate, notify])
 
@@ -499,6 +537,19 @@ export default function VellumStudio() {
           </div>
         )}
 
+        {visitedGroups.has('audio') && (
+          <div className={activeGroup === 'audio' ? 'block' : 'hidden'}>
+            <StudioErrorBoundary studioName="Audio Studio">
+              <AudioStudio
+                handoff={activeGroup === 'audio' ? handoff : null}
+                onConsumeHandoff={consumeHandoff}
+                onDirtyChange={(d) => markDirty('audio', d)}
+                notify={notify}
+              />
+            </StudioErrorBoundary>
+          </div>
+        )}
+
         {visitedGroups.has('convert') && (
           <div className={activeGroup === 'convert' ? 'block' : 'hidden'}>
             <StudioErrorBoundary studioName="Converter Hub">
@@ -570,7 +621,7 @@ export default function VellumStudio() {
               Drop file anywhere to open in Vellum
             </p>
             <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-              Auto-detects PDF, Word, Markdown, Excel, PowerPoint, Archives, Ebooks, Fonts, and Photos
+              Auto-detects PDF, Word, Markdown, Audio, Excel, PowerPoint, Archives, Ebooks, Fonts, and Photos
             </p>
           </div>
         </div>

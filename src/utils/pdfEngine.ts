@@ -1,8 +1,21 @@
 import * as pdfjsLib from 'pdfjs-dist'
-import { PDFDict, PDFDocument, PDFName, PDFNumber, PDFRawStream, StandardFonts, degrees, rgb } from 'pdf-lib'
+import {
+  PDFCheckBox,
+  PDFDict,
+  PDFDocument,
+  PDFDropdown,
+  PDFName,
+  PDFNumber,
+  PDFRadioGroup,
+  PDFRawStream,
+  PDFTextField,
+  degrees,
+  rgb,
+} from 'pdf-lib'
 import { encryptPDF } from '@pdfsmaller/pdf-encrypt-lite'
 import JSZip from 'jszip'
 import { readFileAsArrayBuffer, stripExtension } from './formatters'
+import { embedSmartPdfFonts, preparePdfDrawText } from './pdfUnicodeFont'
 
 // Configure pdf.js worker from Next.js public folder
 if (typeof window !== 'undefined') {
@@ -118,18 +131,6 @@ export function hasNonLatinPdfChars(text: string): boolean {
     .replace(/\u00A0/g, ' ')
     .replace(/\r?\n/g, ' ')
   return /[^\x20-\x7E\xA0-\xFF\u20AC]/.test(normalized)
-}
-
-function sanitizePdfText(text: string): string {
-  return text
-    .replace(/[\u2018\u2019]/g, "'")
-    .replace(/[\u201C\u201D]/g, '"')
-    .replace(/\u2013/g, '-')
-    .replace(/\u2014/g, '--')
-    .replace(/\u2026/g, '...')
-    .replace(/\u2022/g, '*')
-    .replace(/\u00A0/g, ' ')
-    .replace(/[^\x20-\x7E\xA0-\xFF\u20AC]/g, ' ')
 }
 
 async function loadUnencryptedPdf(data: ArrayBuffer, label = 'This PDF'): Promise<PDFDocument> {
@@ -588,8 +589,9 @@ export async function watermarkAndNumberPdf(
   },
 ): Promise<Uint8Array> {
   const pdf = await loadUnencryptedPdf(data, 'This PDF')
-  const font = await pdf.embedFont(StandardFonts.HelveticaBold)
-  const regularFont = await pdf.embedFont(StandardFonts.Helvetica)
+  const smart = await embedSmartPdfFonts(pdf, options.watermarkText || '')
+  const font = smart.bold
+  const regularFont = smart.regular
   const pages = pdf.getPages()
   const total = pages.length
 
@@ -606,7 +608,7 @@ export async function watermarkAndNumberPdf(
     const { width, height } = page.getSize()
 
     if (options.watermarkText && options.watermarkText.trim()) {
-      const text = sanitizePdfText(options.watermarkText.trim())
+      const text = preparePdfDrawText(options.watermarkText.trim(), smart.isUnicode)
       const size = options.watermarkSize ?? 48
       const textWidth = font.widthOfTextAtSize(text, size)
       page.drawText(text, {
@@ -691,10 +693,15 @@ export async function applyPdfAnnotations(
   annotations: PdfAnnotation[],
 ): Promise<Uint8Array> {
   const pdf = await loadUnencryptedPdf(data, 'This PDF')
-  const fontRegular = await pdf.embedFont(StandardFonts.Helvetica)
-  const fontBold = await pdf.embedFont(StandardFonts.HelveticaBold)
-  const fontItalic = await pdf.embedFont(StandardFonts.HelveticaOblique)
-  const fontBoldItalic = await pdf.embedFont(StandardFonts.HelveticaBoldOblique)
+  const allAnnText = annotations
+    .filter((a): a is Extract<PdfAnnotation, { type: 'text' }> => a.type === 'text')
+    .map((a) => a.text)
+    .join(' ')
+  const smart = await embedSmartPdfFonts(pdf, allAnnText)
+  const fontRegular = smart.regular
+  const fontBold = smart.bold
+  const fontItalic = smart.italic
+  const fontBoldItalic = smart.boldItalic
 
   // Any page with a whiteout/redaction box is flattened to pixels so underlying text is physically removed.
   const redactedPages = new Set(
@@ -735,7 +742,7 @@ export async function applyPdfAnnotations(
               ? fontItalic
               : fontRegular
       const color = hexToRgb(ann.color)
-      const lines = ann.text.split(/\r?\n/).map(sanitizePdfText)
+      const lines = ann.text.split(/\r?\n/).map((l) => preparePdfDrawText(l, smart.isUnicode))
       lines.forEach((line, i) => {
         const lineOffsetNormY = (ann.fontSize * (i + 1)) / visH
         const pt = mapVisualToPdf(ann.x, ann.y + lineOffsetNormY, width, height, rot)
@@ -1029,7 +1036,11 @@ export async function applyHeaderFooterAndMeta(
   },
 ): Promise<Uint8Array> {
   const pdf = await loadUnencryptedPdf(data, 'This PDF')
-  const font = await pdf.embedFont(StandardFonts.Helvetica)
+  const smart = await embedSmartPdfFonts(
+    pdf,
+    `${options.headerText || ''} ${options.footerText || ''}`,
+  )
+  const font = smart.regular
 
   if (options.title !== undefined && options.title.trim()) pdf.setTitle(options.title.trim())
   if (options.author !== undefined && options.author.trim()) pdf.setAuthor(options.author.trim())
@@ -1047,7 +1058,7 @@ export async function applyHeaderFooterAndMeta(
         .replace(/\{total\}/gi, String(total))
 
     if (options.headerText?.trim()) {
-      const text = sanitizePdfText(replaceVars(options.headerText.trim()))
+      const text = preparePdfDrawText(replaceVars(options.headerText.trim()), smart.isUnicode)
       const w = font.widthOfTextAtSize(text, size)
       page.drawText(text, {
         x: width / 2 - w / 2,
@@ -1058,7 +1069,7 @@ export async function applyHeaderFooterAndMeta(
       })
     }
     if (options.footerText?.trim()) {
-      const text = sanitizePdfText(replaceVars(options.footerText.trim()))
+      const text = preparePdfDrawText(replaceVars(options.footerText.trim()), smart.isUnicode)
       const w = font.widthOfTextAtSize(text, size)
       page.drawText(text, {
         x: width / 2 - w / 2,
@@ -1239,4 +1250,262 @@ export async function extractEmbeddedImagesFromPdf(
 
   const zipBlob = await zip.generateAsync({ type: 'blob' })
   return { images: results, zipBlob }
+}
+
+export interface PdfFormFieldInfo {
+  name: string
+  type: 'text' | 'checkbox' | 'dropdown' | 'radio'
+  value: string | boolean
+  options?: string[]
+}
+
+/**
+ * Inspects fillable AcroForm fields inside a PDF.
+ */
+export async function inspectPdfFormFields(data: ArrayBuffer): Promise<PdfFormFieldInfo[]> {
+  const pdf = await loadUnencryptedPdf(data, 'This PDF')
+  const form = pdf.getForm()
+  const fields: PdfFormFieldInfo[] = []
+  for (const field of form.getFields()) {
+    const name = field.getName()
+    if (field instanceof PDFTextField) {
+      fields.push({ name, type: 'text', value: field.getText() || '' })
+    } else if (field instanceof PDFCheckBox) {
+      fields.push({ name, type: 'checkbox', value: field.isChecked() })
+    } else if (field instanceof PDFDropdown) {
+      fields.push({
+        name,
+        type: 'dropdown',
+        value: field.getSelected()[0] || '',
+        options: field.getOptions(),
+      })
+    } else if (field instanceof PDFRadioGroup) {
+      fields.push({
+        name,
+        type: 'radio',
+        value: field.getSelected() || '',
+        options: field.getOptions(),
+      })
+    }
+  }
+  return fields
+}
+
+/**
+ * Fills AcroForm fields in a PDF and optionally flattens them into permanent content.
+ * Supports Unicode/RTL text via automatic fontkit embedding when non-Latin text is supplied.
+ */
+export async function fillPdfFormFields(
+  data: ArrayBuffer,
+  values: Record<string, string | boolean>,
+  flatten = false,
+): Promise<Uint8Array> {
+  const pdf = await loadUnencryptedPdf(data, 'This PDF')
+  const form = pdf.getForm()
+  const allText = Object.values(values)
+    .filter((v): v is string => typeof v === 'string')
+    .join(' ')
+  const smart = await embedSmartPdfFonts(pdf, allText)
+
+  for (const field of form.getFields()) {
+    const name = field.getName()
+    if (!(name in values)) continue
+    const val = values[name]
+    if (field instanceof PDFTextField) {
+      field.setText(preparePdfDrawText(String(val ?? ''), smart.isUnicode))
+    } else if (field instanceof PDFCheckBox) {
+      if (val) field.check()
+      else field.uncheck()
+    } else if (field instanceof PDFDropdown && typeof val === 'string' && val) {
+      field.select(val)
+    } else if (field instanceof PDFRadioGroup && typeof val === 'string' && val) {
+      field.select(val)
+    }
+  }
+  if (smart.isUnicode) {
+    form.updateFieldAppearances(smart.regular)
+  }
+  if (flatten) {
+    form.flatten()
+  }
+  return pdf.save()
+}
+
+/**
+ * Visually compares a matching page from two PDFs and returns side-by-side renders
+ * plus a magenta pixel-diff highlight image and percentage of changed pixels.
+ */
+export async function comparePdfPagesVisually(
+  bufA: ArrayBuffer,
+  bufB: ArrayBuffer,
+  pageNumber: number,
+  scale = 1.25,
+): Promise<{
+  dataUrlA: string
+  dataUrlB: string
+  diffDataUrl: string
+  diffPercent: number
+  totalPagesA: number
+  totalPagesB: number
+}> {
+  const [resA, resB] = await Promise.allSettled([openPdfDocument(bufA), openPdfDocument(bufB)])
+  if (resA.status === 'rejected' || resB.status === 'rejected') {
+    if (resA.status === 'fulfilled') await resA.value.destroy()
+    if (resB.status === 'fulfilled') await resB.value.destroy()
+    throw resA.status === 'rejected' ? resA.reason : (resB as PromiseRejectedResult).reason
+  }
+  const handleA = resA.value
+  const handleB = resB.value
+  try {
+    const totalPagesA = handleA.pdf.numPages
+    const totalPagesB = handleB.pdf.numPages
+
+    const MAX_DIM = 2400
+    const renderToCanvas = async (pdf: typeof handleA.pdf, pNum: number) => {
+      const c = document.createElement('canvas')
+      if (pNum > pdf.numPages) {
+        c.width = 600
+        c.height = 800
+        const ctx = c.getContext('2d')!
+        ctx.fillStyle = '#ffffff'
+        ctx.fillRect(0, 0, c.width, c.height)
+        return c
+      }
+      const page = await pdf.getPage(pNum)
+      const baseVp = page.getViewport({ scale: 1 })
+      const safeScale = Math.min(
+        scale,
+        MAX_DIM / Math.max(1, baseVp.width, baseVp.height),
+      )
+      const vp = page.getViewport({ scale: Math.max(0.1, safeScale) })
+      c.width = Math.max(1, Math.floor(vp.width))
+      c.height = Math.max(1, Math.floor(vp.height))
+      const ctx = c.getContext('2d')!
+      ctx.fillStyle = '#ffffff'
+      ctx.fillRect(0, 0, c.width, c.height)
+      await page.render({ canvasContext: ctx, viewport: vp, canvas: c }).promise
+      page.cleanup()
+      return c
+    }
+
+    const [cA, cB] = await Promise.all([
+      renderToCanvas(handleA.pdf, pageNumber),
+      renderToCanvas(handleB.pdf, pageNumber),
+    ])
+
+    const w = Math.max(cA.width, cB.width)
+    const h = Math.max(cA.height, cB.height)
+
+    const normA = document.createElement('canvas')
+    normA.width = w
+    normA.height = h
+    const ctxA = normA.getContext('2d')!
+    ctxA.fillStyle = '#ffffff'
+    ctxA.fillRect(0, 0, w, h)
+    ctxA.drawImage(cA, 0, 0)
+
+    const normB = document.createElement('canvas')
+    normB.width = w
+    normB.height = h
+    const ctxB = normB.getContext('2d')!
+    ctxB.fillStyle = '#ffffff'
+    ctxB.fillRect(0, 0, w, h)
+    ctxB.drawImage(cB, 0, 0)
+
+    const imgA = ctxA.getImageData(0, 0, w, h).data
+    const imgB = ctxB.getImageData(0, 0, w, h).data
+
+    const diffCanvas = document.createElement('canvas')
+    diffCanvas.width = w
+    diffCanvas.height = h
+    const diffCtx = diffCanvas.getContext('2d')!
+    const diffImg = diffCtx.createImageData(w, h)
+    const out = diffImg.data
+
+    let changedPixels = 0
+    const totalPixels = w * h
+    for (let i = 0; i < imgA.length; i += 4) {
+      const dr = Math.abs(imgA[i] - imgB[i])
+      const dg = Math.abs(imgA[i + 1] - imgB[i + 1])
+      const db = Math.abs(imgA[i + 2] - imgB[i + 2])
+      if (dr + dg + db > 38) {
+        changedPixels++
+        // Vivid magenta highlight for differences
+        out[i] = 236
+        out[i + 1] = 72
+        out[i + 2] = 153
+        out[i + 3] = 255
+      } else {
+        // Soft dimmed base image
+        out[i] = Math.round(imgB[i] * 0.88 + 30)
+        out[i + 1] = Math.round(imgB[i + 1] * 0.88 + 30)
+        out[i + 2] = Math.round(imgB[i + 2] * 0.88 + 30)
+        out[i + 3] = 255
+      }
+    }
+    diffCtx.putImageData(diffImg, 0, 0)
+
+    return {
+      dataUrlA: normA.toDataURL('image/png'),
+      dataUrlB: normB.toDataURL('image/png'),
+      diffDataUrl: diffCanvas.toDataURL('image/png'),
+      diffPercent: Number(((changedPixels / Math.max(1, totalPixels)) * 100).toFixed(2)),
+      totalPagesA,
+      totalPagesB,
+    }
+  } finally {
+    await Promise.all([handleA.destroy(), handleB.destroy()])
+  }
+}
+
+/**
+ * Batch processes multiple PDFs (watermark/page-numbers or compress) and returns a ZIP.
+ */
+export async function batchProcessPdfsToZip(
+  files: File[],
+  mode: 'watermark' | 'compress',
+  options: {
+    watermarkText?: string
+    watermarkColor?: string
+    watermarkOpacity?: number
+    watermarkSize?: number
+    addPageNumbers?: boolean
+    pageNumberPosition?: 'bottom-center' | 'bottom-right' | 'top-right'
+    compressQuality?: number
+    compressScale?: number
+  },
+): Promise<{ zipBlob: Blob; totalOrigBytes: number; totalOutBytes: number }> {
+  const zip = new JSZip()
+  const usedNames = new Set<string>()
+  let totalOrigBytes = 0
+  let totalOutBytes = 0
+
+  for (const file of files) {
+    totalOrigBytes += file.size
+    const buf = await readFileAsArrayBuffer(file)
+    const bytes =
+      mode === 'compress'
+        ? await compressPdfByRasterizing(buf, options.compressQuality ?? 0.65, options.compressScale ?? 1.25)
+        : await watermarkAndNumberPdf(buf, {
+            watermarkText: options.watermarkText,
+            watermarkColor: options.watermarkColor,
+            watermarkOpacity: options.watermarkOpacity,
+            watermarkSize: options.watermarkSize,
+            addPageNumbers: options.addPageNumbers,
+            pageNumberPosition: options.pageNumberPosition,
+          })
+    totalOutBytes += bytes.byteLength
+    const suffix = mode === 'compress' ? '_compressed' : '_watermarked'
+    const base = `${stripExtension(file.name)}${suffix}`
+    let entryName = `${base}.pdf`
+    let dup = 2
+    while (usedNames.has(entryName.toLowerCase())) {
+      entryName = `${base}_${dup++}.pdf`
+    }
+    usedNames.add(entryName.toLowerCase())
+    zip.file(entryName, bytes)
+  }
+
+  const zipBlob = await zip.generateAsync({ type: 'blob' })
+  return { zipBlob, totalOrigBytes, totalOutBytes }
 }

@@ -2,6 +2,9 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { motion } from 'framer-motion'
+import katex from 'katex'
+import 'katex/dist/katex.min.css'
+import DOMPurify from 'dompurify'
 import {
   Bold,
   CheckSquare,
@@ -20,10 +23,12 @@ import {
   List,
   ListTree,
   Quote,
+  SlidersHorizontal,
   Table as TableIcon,
   X,
 } from 'lucide-react'
 import type { HandoffPayload, StudioToolId } from '../types/studio'
+import { PdfPageSetupBar } from '../components/PdfPageSetupBar'
 import { PdfPreviewModal } from '../components/PdfPreviewModal'
 import {
   docxToHtml,
@@ -33,6 +38,7 @@ import {
   markdownToDocxBlob,
   markdownToHtml,
   pdfToMarkdown,
+  type PdfPageSetupOptions,
 } from '../utils/docEngine'
 import { downloadBlob, downloadText, readFileAsText, stripExtension } from '../utils/formatters'
 
@@ -128,12 +134,124 @@ export const MarkdownStudio: React.FC<MarkdownStudioProps> = ({
   const [viewMode, setViewMode] = useState<'split' | 'edit' | 'preview'>('split')
   const [previewTheme, setPreviewTheme] = useState<'clean' | 'serif' | 'dark'>('clean')
   const [showToc, setShowToc] = useState(false)
+  const [showPageSetup, setShowPageSetup] = useState(false)
+  const [pdfPageSetup, setPdfPageSetup] = useState<PdfPageSetupOptions>({
+    pageSize: 'A4',
+    orientation: 'portrait',
+    marginPt: 54,
+    showPageNumbers: true,
+  })
   const [busy, setBusy] = useState(false)
   const [previewPdfBytes, setPreviewPdfBytes] = useState<Uint8Array | null>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
+  const previewContainerRef = useRef<HTMLDivElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
 
-  const renderedHtml = useMemo(() => markdownToHtml(markdown), [markdown])
+  const renderedHtml = useMemo(() => {
+    // Pure collision-proof sentinel guaranteed not to appear anywhere in user markdown
+    let sentinel = 'VLMTOK'
+    while (markdown.includes(sentinel)) {
+      sentinel += 'X'
+    }
+    const codePlaceholders: string[] = []
+    const mathPlaceholders: string[] = []
+
+    let work = markdown.replace(/```[\s\S]*?```|`[^`\n]+`/g, (m) => {
+      const idx = codePlaceholders.push(m) - 1
+      return `${sentinel}CODE_${idx}_END`
+    })
+
+    work = work.replace(/\$\$([\s\S]+?)\$\$/g, (_, expr: string) => {
+      try {
+        const html = katex.renderToString(expr.trim(), {
+          displayMode: true,
+          throwOnError: false,
+          maxSize: 20,
+          maxExpand: 500,
+        })
+        const idx = mathPlaceholders.push(`<div class="my-3 overflow-x-auto">${html}</div>`) - 1
+        return `${sentinel}MATH_${idx}_END`
+      } catch {
+        return `$$${expr}$$`
+      }
+    })
+
+    work = work.replace(/(?<!\$)\$(?!\$)([^$\n]+?)\$(?!\$)/g, (_, expr: string) => {
+      try {
+        const html = katex.renderToString(expr.trim(), {
+          displayMode: false,
+          throwOnError: false,
+          maxSize: 20,
+          maxExpand: 500,
+        })
+        const idx = mathPlaceholders.push(html) - 1
+        return `${sentinel}MATH_${idx}_END`
+      } catch {
+        return `$${expr}$`
+      }
+    })
+
+    const codeRe = new RegExp(`${sentinel}CODE_(\\d+)_END`, 'g')
+    const mathRe = new RegExp(`${sentinel}MATH_(\\d+)_END`, 'g')
+    work = work.replace(codeRe, (_, i) => codePlaceholders[Number(i)] || '')
+
+    let html = markdownToHtml(work)
+    if (mathPlaceholders.length > 0) {
+      html = html.replace(mathRe, (_, i) => mathPlaceholders[Number(i)] || '')
+      html = DOMPurify.sanitize(html, {
+        USE_PROFILES: { html: true, mathMl: true, svg: true },
+        FORBID_TAGS: ['script', 'iframe', 'object', 'embed', 'form', 'foreignObject'],
+        FORBID_ATTR: ['onerror', 'onload', 'onclick', 'onmouseover', 'onfocus'],
+      })
+    }
+    return html
+  }, [markdown])
+
+  useEffect(() => {
+    const container = previewContainerRef.current
+    if (!container || viewMode === 'edit') return
+    const blocks = Array.from(container.querySelectorAll('pre > code.language-mermaid'))
+    if (!blocks.length) return
+
+    let cancelled = false
+    const renderDiagrams = async () => {
+      try {
+        const mermaid = (await import('mermaid')).default
+        mermaid.initialize({
+          startOnLoad: false,
+          securityLevel: 'strict',
+          suppressErrorRendering: true,
+          theme: previewTheme === 'dark' ? 'dark' : 'default',
+        })
+        for (let i = 0; i < blocks.length; i++) {
+          if (cancelled) return
+          const codeEl = blocks[i]
+          const preEl = codeEl.parentElement
+          if (!preEl) continue
+          const def = codeEl.textContent || ''
+          try {
+            const { svg } = await mermaid.render(`vellum_mmd_${Date.now()}_${i}`, def)
+            if (cancelled) return
+            const wrapper = document.createElement('div')
+            wrapper.className = 'my-4 flex justify-center overflow-x-auto rounded-xl border border-slate-200/70 bg-white/80 p-3 dark:border-slate-800 dark:bg-slate-950/60'
+            wrapper.innerHTML = DOMPurify.sanitize(svg, {
+              USE_PROFILES: { svg: true, svgFilters: true },
+              FORBID_TAGS: ['script', 'foreignObject'],
+            })
+            preEl.replaceWith(wrapper)
+          } catch {
+            // Keep raw code block while user is still typing Mermaid syntax
+          }
+        }
+      } catch {
+        // Ignore mermaid load errors
+      }
+    }
+    void renderDiagrams()
+    return () => {
+      cancelled = true
+    }
+  }, [renderedHtml, previewTheme, viewMode])
 
   const toc = useMemo(() => {
     const lines = markdown.split('\n')
@@ -204,7 +322,7 @@ export const MarkdownStudio: React.FC<MarkdownStudioProps> = ({
   const exportPdf = async () => {
     setBusy(true)
     try {
-      const bytes = await htmlToVectorPdfBytes(renderedHtml)
+      const bytes = await htmlToVectorPdfBytes(renderedHtml, pdfPageSetup)
       downloadBlob(
         new Blob([bytes.slice()], { type: 'application/pdf' }),
         `${title || 'markdown'}.pdf`,
@@ -220,7 +338,7 @@ export const MarkdownStudio: React.FC<MarkdownStudioProps> = ({
   const previewPdf = async () => {
     setBusy(true)
     try {
-      const bytes = await htmlToVectorPdfBytes(renderedHtml)
+      const bytes = await htmlToVectorPdfBytes(renderedHtml, pdfPageSetup)
       setPreviewPdfBytes(bytes)
     } catch (e) {
       notify('error', 'PDF preview failed', String(e))
@@ -355,6 +473,16 @@ export const MarkdownStudio: React.FC<MarkdownStudioProps> = ({
             <Download className="h-3.5 w-3.5" /> Word
           </button>
           <button
+            onClick={() => setShowPageSetup((s) => !s)}
+            className={`flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold ${
+              showPageSetup
+                ? 'border-indigo-400 bg-indigo-50 text-indigo-700 dark:border-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-300'
+                : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700'
+            }`}
+          >
+            <SlidersHorizontal className="h-3.5 w-3.5" /> PDF Setup
+          </button>
+          <button
             onClick={previewPdf}
             className="flex items-center gap-1.5 rounded-xl border border-violet-200 bg-violet-50 px-3 py-2 text-xs font-semibold text-violet-700 hover:bg-violet-100 dark:border-violet-900 dark:bg-violet-950/50 dark:text-violet-300 dark:hover:bg-violet-900/60"
           >
@@ -368,6 +496,9 @@ export const MarkdownStudio: React.FC<MarkdownStudioProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Optional PDF Page Setup Bar */}
+      {showPageSetup && <PdfPageSetupBar value={pdfPageSetup} onChange={setPdfPageSetup} />}
 
       {/* Formatting & View Controls */}
       <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-white p-2 shadow-xs dark:border-slate-800 dark:bg-slate-900">
@@ -488,6 +619,7 @@ export const MarkdownStudio: React.FC<MarkdownStudioProps> = ({
               </div>
               <textarea
                 ref={textareaRef}
+                dir="auto"
                 value={markdown}
                 onChange={(e) => setMarkdown(e.target.value)}
                 spellCheck={false}
@@ -514,6 +646,8 @@ export const MarkdownStudio: React.FC<MarkdownStudioProps> = ({
                 Live Preview
               </div>
               <div
+                ref={previewContainerRef}
+                dir="auto"
                 style={{
                   fontFamily: previewTheme === 'serif' ? 'Georgia, Cambria, serif' : undefined,
                 }}

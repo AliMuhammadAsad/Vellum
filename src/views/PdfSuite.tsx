@@ -40,6 +40,7 @@ import {
   X,
 } from 'lucide-react'
 import { DropZone } from '../components/DropZone'
+import { PdfAdvancedTools } from '../components/PdfAdvancedTools'
 import { SignatureModal } from '../components/SignatureModal'
 import { SmoothColorPicker } from '../components/SmoothColorPicker'
 import type { HandoffPayload, StudioToolId } from '../types/studio'
@@ -1520,6 +1521,7 @@ export const PdfSuite: React.FC<PdfSuiteProps> = ({
                                 value={ann.text}
                                 placeholder="Type text..."
                                 rows={Math.max(1, ann.text.split('\n').length)}
+                                dir="auto"
                                 onChange={(e) =>
                                   setAnnotations((prev) =>
                                     prev.map((a) =>
@@ -1541,6 +1543,7 @@ export const PdfSuite: React.FC<PdfSuiteProps> = ({
                               />
                             ) : (
                               <div
+                                dir="auto"
                                 style={{
                                   color: ann.color,
                                   fontSize: `${ann.fontSize}px`,
@@ -2781,6 +2784,20 @@ export const PdfSuite: React.FC<PdfSuiteProps> = ({
             </div>
             </div>
           )}
+
+          {/* Fillable Form Editor, Batch Watermark/Compress ZIP, and Visual PDF Pixel Diff */}
+          <PdfAdvancedTools
+            utilFile={utilFile}
+            wmText={wmText}
+            wmColor={wmColor}
+            wmOpacity={wmOpacity}
+            wmSize={wmSize}
+            addPageNums={addPageNums}
+            pageNumPos={pageNumPos}
+            compressQuality={compressQuality}
+            compressScale={compressScale}
+            notify={notify}
+          />
         </div>
       )}
 

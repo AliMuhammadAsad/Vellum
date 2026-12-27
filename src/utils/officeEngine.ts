@@ -1,7 +1,8 @@
 import JSZip from 'jszip'
-import { PDFDocument, StandardFonts, rgb } from 'pdf-lib'
+import { PDFDocument, rgb } from 'pdf-lib'
 import { escapeHtml } from './docEngine'
 import { openPdfDocument } from './pdfEngine'
+import { embedSmartPdfFonts, preparePdfDrawText } from './pdfUnicodeFont'
 
 export interface TablePdfOptions {
   title?: string
@@ -384,18 +385,6 @@ export function rowsToHtmlTable(rows: string[][], title?: string): string {
   return `${heading}<table><thead><tr>${ths}</tr></thead><tbody>${bodyRows}</tbody></table>`
 }
 
-function sanitizeCellText(text: string): string {
-  return String(text ?? '')
-    .replace(/[\u2018\u2019]/g, "'")
-    .replace(/[\u201C\u201D]/g, '"')
-    .replace(/\u2013/g, '-')
-    .replace(/\u2014/g, '--')
-    .replace(/\u2026/g, '...')
-    .replace(/\u2022/g, '*')
-    .replace(/\u00A0/g, ' ')
-    .replace(/[^\x20-\x7E\xA0-\xFF]/g, ' ')
-}
-
 /**
  * Renders spreadsheet rows into a real vector PDF table with borders, wrapped cells,
  * repeating headers, orientation/page-size controls, and customizable column widths.
@@ -420,9 +409,11 @@ export async function rowsToPdfBytes(
         }
       : optionsOrTitle
 
+  const sampleText = `${opts.title || ''} ${rows.slice(0, 120).map((r) => r.join(' ')).join(' ')}`
   const pdf = await PDFDocument.create()
-  const fontRegular = await pdf.embedFont(StandardFonts.Helvetica)
-  const fontBold = await pdf.embedFont(StandardFonts.HelveticaBold)
+  const smart = await embedSmartPdfFonts(pdf, sampleText)
+  const fontRegular = smart.regular
+  const fontBold = smart.bold
 
   const pageDims: Record<TablePdfOptions['pageSize'], { w: number; h: number }> = {
     A4: { w: 595.28, h: 841.89 },
@@ -449,7 +440,9 @@ export async function rowsToPdfBytes(
   }
   if (!activeIndices.length) activeIndices.push(0)
 
-  const filteredRows = rows.map((r) => activeIndices.map((idx) => sanitizeCellText(r[idx] ?? '')))
+  const filteredRows = rows.map((r) =>
+    activeIndices.map((idx) => preparePdfDrawText(String(r[idx] ?? ''), smart.isUnicode)),
+  )
   const colCount = activeIndices.length
 
   // Compute column widths
@@ -511,7 +504,7 @@ export async function rowsToPdfBytes(
   let cursorY = pageH - margin
 
   if (opts.title?.trim()) {
-    const cleanTitle = sanitizeCellText(opts.title.trim())
+    const cleanTitle = preparePdfDrawText(opts.title.trim(), smart.isUnicode)
     page.drawText(cleanTitle, {
       x: margin,
       y: cursorY - 14,
@@ -610,6 +603,34 @@ export async function rowsToPdfBytes(
   }
 
   return pdf.save()
+}
+
+/**
+ * Exports all sheets of a workbook into one multi-section formatted PDF.
+ */
+export async function sheetsToPdfBytes(
+  sheets: SpreadsheetSheet[],
+  options: TablePdfOptions,
+): Promise<Uint8Array> {
+  const nonEmpty = sheets.filter((s) => s.rows.length > 0)
+  if (!nonEmpty.length) return rowsToPdfBytes([['']], options)
+  if (nonEmpty.length === 1) {
+    return rowsToPdfBytes(nonEmpty[0].rows, { ...options, title: options.title || nonEmpty[0].name })
+  }
+
+  const merged = await PDFDocument.create()
+  for (const sheet of nonEmpty) {
+    const partBytes = await rowsToPdfBytes(sheet.rows, {
+      ...options,
+      title: `${options.title ? `${options.title} - ` : ''}${sheet.name}`,
+      includedColumns: undefined,
+      columnWeights: undefined,
+    })
+    const partDoc = await PDFDocument.load(partBytes)
+    const copied = await merged.copyPages(partDoc, partDoc.getPageIndices())
+    copied.forEach((p) => merged.addPage(p))
+  }
+  return merged.save()
 }
 
 /**
